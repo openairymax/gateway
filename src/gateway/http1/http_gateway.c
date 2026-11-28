@@ -455,7 +455,7 @@ static airy_err_t probe_listen(const char *host, uint16_t port)
 /* 0.1.6h：连接空闲超时默认 300s（原 30s），为长时 SSE 会话兜底。
  * HTTP 线程池缺省按 CPU 核数自适应，下限 4、上限 32，避免在单核/
  * 低端设备上无谓开线程。两者均可用环境变量显式覆盖。 */
-static void http_gateway_env_uint(const char *name, unsigned int *out)
+static void gw_env_uint(const char *name, unsigned int *out)
 {
     const char *env = getenv(name);
     unsigned long v;
@@ -466,7 +466,7 @@ static void http_gateway_env_uint(const char *name, unsigned int *out)
         *out = (unsigned int)v;
 }
 
-static unsigned int http_gateway_pool_size(void)
+static unsigned int gw_pool_size(void)
 {
     const char *env_threads = getenv("GATEWAY_HTTP_THREADS");
     long nproc = 0;
@@ -498,7 +498,7 @@ static unsigned int http_gateway_pool_size(void)
  *     fail-closed，禁止静默回落全网卡；
  *   - MHD_OPTION_SOCK_ADDR 保存调用者指针不复制，sockaddr 嵌入
  *     gateway 结构（生命周期覆盖至 MHD_stop_daemon）。 */
-static airy_err_t http_gateway_bind_addr(http_gateway_t *gateway, struct sockaddr **out)
+static airy_err_t gw_bind_addr(http_gateway_t *gateway, struct sockaddr **out)
 {
     struct sockaddr_in *sin;
     struct sockaddr_in6 *sin6;
@@ -543,9 +543,9 @@ static airy_err_t http_gateway_start(void *gateway_impl)
     struct sockaddr *bind_addr = NULL;
     airy_err_t rc;
 
-    http_gateway_env_uint("GATEWAY_HTTP_CONN_LIMIT", &conn_limit);
-    http_gateway_env_uint("GATEWAY_HTTP_TIMEOUT", &conn_timeout);
-    pool_size = http_gateway_pool_size();
+    gw_env_uint("GATEWAY_HTTP_CONN_LIMIT", &conn_limit);
+    gw_env_uint("GATEWAY_HTTP_TIMEOUT", &conn_timeout);
+    pool_size = gw_pool_size();
 
     /* 版本对照取证：MHD_USE_* 宏值跨版本重排（见 GATEWAY_MHD_FLAGS
      * 注释），编译期头与运行时库不一致时此日志直接暴露错位。 */
@@ -553,7 +553,7 @@ static airy_err_t http_gateway_start(void *gateway_impl)
                   (unsigned)MHD_VERSION, MHD_get_version(), (unsigned)GATEWAY_MHD_FLAGS,
                   (unsigned)gateway->port);
 
-    rc = http_gateway_bind_addr(gateway, &bind_addr);
+    rc = gw_bind_addr(gateway, &bind_addr);
     if (rc != AIRY_SUCCESS)
         return rc;
 
