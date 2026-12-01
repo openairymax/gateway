@@ -182,7 +182,7 @@ cmake --build build --target format
 | `GATEWAY_HTTP2_MAX_STREAMS` / `GATEWAY_HTTP2_TIMEOUT` | HTTP/2 服务器调优 |
 | `GATEWAY_MAX_REQUEST_SIZE` | 最大请求体大小 |
 | `GATEWAY_PROTOCOL_HANDLER` | 协议处理器选择 |
-| `AIRY_LLM_SOCK` / `AIRY_LLM_TCP_ADDR` / `AIRY_LLM_TCP_PORT` | LLM 后端端点 |
+| `AIRY_HOME` | 运行目录；llm_d 固定监听 `$AIRY_HOME/run/llm.sock`（网关不读取 `AIRY_LLM_*`） |
 | `AIRY_AGENT_SOCK` / `AIRY_TOOL_SOCK` | 智能体 / 工具后端端点 |
 | `AIRY_AGENT_MODEL` | 智能体运行的默认模型 |
 | `AIRY_MAX_SESSIONS` / `AIRY_RATE_LIMIT_TABLE_SIZE` | 会话与限流表大小 |

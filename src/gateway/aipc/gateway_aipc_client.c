@@ -25,6 +25,7 @@
 #include "daemon_platform_ext.h"
 
 #include "airy_memory.h"
+#include "ipc_payload.h"
 
 #include <cjson/cJSON.h>
 
@@ -69,29 +70,40 @@ char *gw_aipc_call(const char *sock_path, const char *method,
     char buf[4096];
     size_t cap = 65536;
     size_t used = 0;
+    void *wire = NULL;
+    size_t wire_len = 0;
 
     if (!req_str)
         return NULL;
+    if (airy_ipc_pt_encode(AIRY_IPC_PT_JSONRPC, req_str, strlen(req_str), &wire,
+                           &wire_len) != 0) {
+        AIRY_FREE(req_str);
+        return NULL;
+    }
     fd = airy_sock_conn_ep(sock_path, 0);
     if (fd == AIRY_INVALID_SOCKET) {
         AIRY_LOG_WARN("aipc: connect failed (%s)", sock_path ? sock_path : "");
         AIRY_FREE(req_str);
+        AIRY_FREE(wire);
         return NULL;
     }
     if (timeout_ms <= 0)
         timeout_ms = GW_AIPC_DEFAULT_TIMEOUT_MS;
     if (airy_sock_rcv_tmo(fd, (uint32_t)timeout_ms) != AIRY_SUCCESS) {
         AIRY_FREE(req_str);
+        AIRY_FREE(wire);
         airy_sock_close(fd);
         return NULL;
     }
-    if (airy_sock_send_all(fd, req_str, strlen(req_str)) != AIRY_SUCCESS) {
+    if (airy_sock_send_all(fd, wire, wire_len) != AIRY_SUCCESS) {
         AIRY_LOG_WARN("aipc: send failed (%s)", method);
         AIRY_FREE(req_str);
+        AIRY_FREE(wire);
         airy_sock_close(fd);
         return NULL;
     }
     AIRY_FREE(req_str);
+    AIRY_FREE(wire);
 
     resp = (char *)AIRY_MALLOC(cap);
     if (!resp) {
@@ -134,6 +146,20 @@ char *gw_aipc_call(const char *sock_path, const char *method,
         AIRY_LOG_WARN("aipc: peer closed without payload (%s)", sock_path ? sock_path : "");
         AIRY_FREE(resp);
         return NULL;
+    }
+    {
+        /* 类型化接收：本面对端契约是 JSON-RPC，帧式负载不接受。 */
+        airy_ipc_payload_type_t ptype = AIRY_IPC_PT_UNKNOWN;
+        const void *payload = NULL;
+        size_t payload_len = 0;
+
+        if (airy_ipc_pt_decode(resp, used, &ptype, &payload, &payload_len) != 0 ||
+            ptype != AIRY_IPC_PT_JSONRPC) {
+            AIRY_LOG_WARN("aipc: unexpected payload type %s (%s)",
+                          airy_ipc_pt_name(ptype), method);
+            AIRY_FREE(resp);
+            return NULL;
+        }
     }
     return resp;
 }
