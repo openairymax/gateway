@@ -35,10 +35,12 @@ extern "C" {
   * Cross-platform high-resolution time function。
   * Windows uses FILETIME, POSIX uses clock_gettime。
  *
-  * @return Current timestamp (ns), based on CLOCK_REALTIME/system boot time
+  * @return Current timestamp (ns), based on CLOCK_MONOTONIC/system boot time
  *
  * @threadsafe yes (read-only operation)
   * @note Precision: ~100ns on Windows, ~1ns on POSIX (hardware dependent)
+  * @note POSIX 使用 CLOCK_MONOTONIC：限流窗口以 it 计算，系统时间被 NTP
+  *       回拨时不得把窗口拉长（否则短时间内放行超出配额）。
  */
 static inline uint64_t gateway_time_ns(void)
 {
@@ -53,7 +55,7 @@ static inline uint64_t gateway_time_ns(void)
     return (uli.QuadPart - 116444736000000000ULL) * 100;
 #else
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 #endif
 }
