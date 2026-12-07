@@ -281,6 +281,7 @@ if(BUILD_TESTS AND NOT WIN32)
     #  src/gateway/gateway_internal.h。）
     add_executable(test_gateway tests/test_gateway.c)
     target_compile_definitions(test_gateway PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_gateway PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/utils)
     target_link_libraries(test_gateway gateway)
     add_test(NAME gateway_test COMMAND test_gateway)
 
