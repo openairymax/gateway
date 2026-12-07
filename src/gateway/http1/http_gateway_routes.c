@@ -386,8 +386,11 @@ static const http_route_t http_routes[] = {{"POST", "/", handle_post_jsonrpc, 0,
 /**
   * @brief 路由敏感性分类器（T-11a，SSoT：http_routes 表 auth_required 字段）
   *
-  * NULL 方法/URL 与未登记路由一律按公开面（0）处理——真实请求随后由
-  * find_http_route 走 404 兜底，无敏感数据可泄露。
+  * 纯表查询：只回答「该路由是否登记为敏感面」，未登记路由恒返回 0。
+  * 入口门禁还需考虑分发语义——gw_dispatch 会把任意非流式 POST 送入
+  * JSON-RPC/protocol entry（见 gw_dispatch），因此未登记 POST 同样属于
+  * 敏感面；该补充判定由 gw_auth_gate 负责，本分类器保持路由表单一
+  * 事实源语义（未登记=0，便于零行为测试钉死退役端点不再登记）。
  */
 int http_gateway_route_auth_required(const char *method, const char *url)
 {
@@ -486,7 +489,12 @@ static int gw_rate_gate(http_gateway_t *gateway, struct MHD_Connection *connecti
 static int gw_auth_gate(http_gateway_t *gateway, struct MHD_Connection *connection,
                         const char *url, const char *method, int *ret)
 {
-    if (!http_gateway_route_auth_required(method, url))
+    int sensitive = http_gateway_route_auth_required(method, url);
+    /* gw_dispatch 会把任意非流式 POST（带 body/JSON）送入 JSON-RPC，
+     * 未登记路径因此同样可执行协议方法，必须一并纳入入口鉴权。 */
+    if (!sensitive && method && strcmp(method, "POST") == 0 && !is_streaming_route(method, url))
+        sensitive = 1;
+    if (!sensitive)
         return 0;
     return gateway_enforce_entry_auth(gateway, connection, ret);
 }

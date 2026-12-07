@@ -81,6 +81,9 @@ int http2_on_header(nghttp2_session *session, const nghttp2_frame *frame, const 
     if (namelen == 6 && strncasecmp((const char *)name, "origin", 6) == 0) {
         return http2_stream_set_header_str(&ctx->origin, value, valuelen);
     }
+    if (namelen == 13 && strncasecmp((const char *)name, "authorization", 13) == 0) {
+        return http2_stream_set_header_str(&ctx->authorization, value, valuelen);
+    }
 
     return 0;
 }

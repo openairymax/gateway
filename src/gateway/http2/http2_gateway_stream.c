@@ -46,6 +46,7 @@ void http2_stream_destroy(http2_stream_context_t *ctx)
     AIRY_FREE(ctx->path);
     AIRY_FREE(ctx->content_type);
     AIRY_FREE(ctx->origin);
+    AIRY_FREE(ctx->authorization);
     AIRY_FREE(ctx->request_body);
     AIRY_FREE(ctx->response_body);
     AIRY_FREE(ctx);

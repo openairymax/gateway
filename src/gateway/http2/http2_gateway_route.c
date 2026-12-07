@@ -10,6 +10,7 @@
 #define LOG_TAG "http2_gateway"
 #include "http2_gateway.h"
 #include "http2_gateway_internal.h"
+#include "../auth/gateway_auth.h"
 
 #ifdef AIRY_HAS_HTTP2
 
@@ -42,7 +43,22 @@ void http2_process_request(nghttp2_session *session, int32_t stream_id, void *us
              ctx->method ? ctx->method : "(null)", ctx->path ? ctx->path : "(null)",
              ctx->request_body_len);
 
-    if (gw->base.rate_limiter && sess->client_ip[0] &&
+    /* 入口鉴权（与 HTTP/1 同一策略 SSoT）：POST 会进入 JSON-RPC/protocol
+     * entry，属敏感面；HTTP/2 无 query 参数通道，仅接受 Authorization 头。
+     * 必须在任何路由分发前判定，否则 h2 成为绕过鉴权的旁路。 */
+    int auth_denied = 0;
+    if (ctx->method && strcmp(ctx->method, "POST") == 0) {
+        auth_denied = gw_auth_decide(1, gw_auth_key_matches(ctx->authorization, NULL),
+                                     gw_auth_key_configured(),
+                                     gw_auth_addr_is_loopback(sess->client_ip)) == GW_AUTH_DENY;
+    }
+
+    if (auth_denied) {
+        AIRY_LOG_WARN("auth denied: stream_id=%d, path=%s", ctx->stream_id,
+                      ctx->path ? ctx->path : "(null)");
+        ctx->response_status = 401;
+        response_json = jsonrpc_create_error_response(NULL, -32001, "Unauthorized", NULL);
+    } else if (gw->base.rate_limiter && sess->client_ip[0] &&
         !gateway_rate_limiter_allow(gw->base.rate_limiter, sess->client_ip)) {
         AIRY_LOG_WARN("rate limit exceeded for %s (stream_id=%d)", sess->client_ip, ctx->stream_id);
         ctx->response_status = 429;
