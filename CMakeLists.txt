@@ -314,6 +314,14 @@ if(BUILD_TESTS AND NOT WIN32)
     target_link_libraries(test_gateway_auth gateway)
     add_test(NAME gateway_auth_test COMMAND test_gateway_auth)
 
+    # P1-10：对外事件时间戳必须取墙钟而非单调时钟。
+    add_executable(test_ws_wall_clock tests/test_ws_wall_clock.c)
+    target_compile_definitions(test_ws_wall_clock PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_ws_wall_clock PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/utils)
+    target_link_libraries(test_ws_wall_clock gateway)
+    add_test(NAME gateway_ws_wall_clock COMMAND test_ws_wall_clock)
+
     # E2E：南向 A-IPC 统一客户端面往返（gw_aipc_call 分片聚合 /
     # gw_aipc_stream 连接下发 / gw_aipc_subscribe 握手 / 不可达快速失败）。
     # mock daemon 走真实 UDS accept/往返；socket 位于 /tmp（pid 后缀）。
