@@ -60,6 +60,28 @@ static inline uint64_t gateway_time_ns(void)
 #endif
 }
 
+/**
+ * @brief 墙钟毫秒时间戳（面向协议对外字段）
+ *
+ * 与 gateway_time_ns 的单调时钟用途区分：对外事件时间戳必须是
+ * 可跨进程比较的墙钟时间，不能使用 CLOCK_MONOTONIC。
+ */
+static inline uint64_t gateway_wall_ms(void)
+{
+#ifdef _WIN32
+    FILETIME ft;
+    ULARGE_INTEGER uli;
+    GetSystemTimeAsFileTime(&ft);
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return (uli.QuadPart - 116444736000000000ULL) / 10000ULL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+#endif
+}
+
 #ifdef __cplusplus
 }
 #endif
