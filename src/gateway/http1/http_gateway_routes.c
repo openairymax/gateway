@@ -443,15 +443,49 @@ static http_route_handler_t find_http_route(const char *method, const char *path
     return NULL;
 }
 
-/* 限流键：X-Forwarded-For → X-Real-IP → socket 对端地址；全不可得时
- * 归并到 _unresolved（同桶限流，不因取值失败而放行）。 */
-static const char *gw_client_ip(struct MHD_Connection *connection, char *buf, size_t sz)
+/* 代理头默认不信任：客户端可伪造 X-Forwarded-For 绕过限流。
+ * 仅当部署方显式设置 AIRY_GATEWAY_TRUST_PROXY=1（前置可信反代）时采用。 */
+static int gw_trust_proxy(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("AIRY_GATEWAY_TRUST_PROXY");
+        cached = (v && (v[0] == '1' || v[0] == 't' || v[0] == 'T')) ? 1 : 0;
+    }
+    return cached;
+}
+
+/* 取代理头中的首个地址（XFF 为逗号分隔列表），去尾空白后拷入 buf。 */
+static const char *gw_proxy_ip(struct MHD_Connection *connection, char *buf, size_t sz)
 {
     const char *ip = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Forwarded-For");
-    if (!ip)
+    if (!ip || !*ip)
         ip = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Real-IP");
-    if (ip)
-        return ip;
+    if (!ip || !*ip)
+        return NULL;
+
+    const char *end = ip;
+    while (*end && *end != ',')
+        end++;
+    size_t n = (size_t)(end - ip);
+    while (n > 0 && (ip[n - 1] == ' ' || ip[n - 1] == '\t'))
+        n--;
+    if (n == 0 || n >= sz)
+        return NULL;
+    AIRY_MEMCPY(buf, ip, n);
+    buf[n] = '\0';
+    return buf;
+}
+
+/* 限流键：可信代理头 → socket 对端地址；全不可得时归并到 _unresolved
+ * （同桶限流，不因取值失败而放行）。 */
+static const char *gw_client_ip(struct MHD_Connection *connection, char *buf, size_t sz)
+{
+    if (gw_trust_proxy()) {
+        const char *pip = gw_proxy_ip(connection, buf, sz);
+        if (pip)
+            return pip;
+    }
 
     const union MHD_ConnectionInfo *cinfo =
         MHD_get_connection_info(connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS);
