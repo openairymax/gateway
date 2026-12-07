@@ -50,6 +50,11 @@ typedef struct {
     size_t len;
     size_t cap;
     int eof;
+    /* 单帧超过 MHD 读缓冲时暂存于此，分多次交付（SSE 是字节流，
+     * 跨 reader 调用切分合法），避免直接截断连接。 */
+    char *pend;
+    size_t pend_len;
+    size_t pend_off;
 } rs_sse_ctx_t;
 
 /* 解析 agent.sock 路径（env 覆盖 -> $AIRY_RUNTIME_DIR/agent.sock） */
@@ -158,6 +163,37 @@ static char *rs_take_line(rs_sse_ctx_t *rs)
     return frame;
 }
 
+/* 从暂存帧中交付不超过 max 的字节；交付完即释放。 */
+static ssize_t rs_serve_pend(rs_sse_ctx_t *rs, char *buf, size_t max)
+{
+    size_t left = rs->pend_len - rs->pend_off;
+    size_t take = left < max ? left : max;
+    AIRY_MEMCPY(buf, rs->pend + rs->pend_off, take);
+    rs->pend_off += take;
+    if (rs->pend_off >= rs->pend_len) {
+        AIRY_FREE(rs->pend);
+        rs->pend = NULL;
+        rs->pend_len = 0;
+        rs->pend_off = 0;
+    }
+    return (ssize_t)take;
+}
+
+/* 交付一帧：能整帧放进 max 就直拷，否则转入暂存分片交付。 */
+static ssize_t rs_emit(rs_sse_ctx_t *rs, char *frame, char *buf, size_t max)
+{
+    size_t fl = strlen(frame);
+    if (fl <= max) {
+        AIRY_MEMCPY(buf, frame, fl);
+        AIRY_FREE(frame);
+        return (ssize_t)fl;
+    }
+    rs->pend = frame;
+    rs->pend_len = fl;
+    rs->pend_off = 0;
+    return rs_serve_pend(rs, buf, max);
+}
+
 /* MHD content reader：从 agent_d socket 拉事件帧并翻译为 SSE data: 帧 */
 static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
 {
@@ -167,19 +203,13 @@ static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
         return MHD_CONTENT_READER_END_OF_STREAM;
     if (max < 8)
         return MHD_CONTENT_READER_END_OF_STREAM;
+    if (rs->pend)
+        return rs_serve_pend(rs, buf, max);
 
     for (;;) {
         char *frame = rs_take_line(rs);
-        if (frame) {
-            size_t fl = strlen(frame);
-            if (fl <= max) {
-                AIRY_MEMCPY(buf, frame, fl);
-                AIRY_FREE(frame);
-                return (ssize_t)fl;
-            }
-            AIRY_FREE(frame);
-            return MHD_CONTENT_READER_END_OF_STREAM;
-        }
+        if (frame)
+            return rs_emit(rs, frame, buf, max);
         if (rs->eof) {
             rs->done = 1;
             return MHD_CONTENT_READER_END_OF_STREAM;
@@ -196,16 +226,9 @@ static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
             close(rs->fd);
             rs->fd = -1;
             /* 排空缓冲中剩余无 \n 尾巴的一行 */
-            char *frame = rs_take_line(rs);
-            if (frame) {
-                size_t fl = strlen(frame);
-                if (fl <= max) {
-                    AIRY_MEMCPY(buf, frame, fl);
-                    AIRY_FREE(frame);
-                    return (ssize_t)fl;
-                }
-                AIRY_FREE(frame);
-            }
+            char *tail = rs_take_line(rs);
+            if (tail)
+                return rs_emit(rs, tail, buf, max);
             rs->done = 1;
             return MHD_CONTENT_READER_END_OF_STREAM;
         }
@@ -223,6 +246,7 @@ static void rs_content_free(void *cls)
         return;
     if (rs->fd >= 0)
         close(rs->fd);
+    AIRY_FREE(rs->pend);
     AIRY_FREE(rs->buf);
     AIRY_FREE(rs);
 }
