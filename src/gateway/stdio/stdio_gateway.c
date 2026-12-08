@@ -61,6 +61,7 @@ typedef struct stdio_gateway {
     char *input_buffer;
     size_t input_buffer_size;
     size_t input_buffer_pos;
+    bool discarding; /* 超长行丢弃中：丢弃到下一个换行，避免永久卡死 */
 } stdio_gateway_t;
 
 /**
@@ -171,6 +172,7 @@ static airy_err_t stdio_gateway_start(void *gateway_impl)
     stdio_gateway_t *gateway = (stdio_gateway_t *)gateway_impl;
 
     gateway->input_buffer_pos = 0;
+    gateway->discarding = false;
     atomic_store(&gateway->running, true);
 
     AIRY_LOG_INFO("AgentRT Stdio Gateway started. Type 'help' for available commands.");
@@ -205,6 +207,22 @@ static airy_err_t stdio_gateway_start(void *gateway_impl)
                 size_t input_len = strlen(buffer);
                 atomic_fetch_add(&gateway->bytes_received, input_len);
 
+                /* 超长行丢弃态：吃掉当前块直到换行，再从换行之后恢复。
+                 * 没有这个状态，fgets 的分片会被当成新命令逐段执行。 */
+                if (gateway->discarding) {
+                    const char *nl = memchr(buffer, '\n', input_len);
+                    if (!nl)
+                        continue;
+                    size_t tail = input_len - (size_t)(nl + 1 - buffer);
+                    if (tail > 0)
+                        __builtin_memmove(buffer, nl + 1, tail);
+                    buffer[tail] = '\0';
+                    input_len = tail;
+                    gateway->discarding = false;
+                    if (input_len == 0)
+                        continue;
+                }
+
                 if (gateway->input_buffer_pos + input_len < gateway->input_buffer_size) {
                     AIRY_MEMCPY(gateway->input_buffer + gateway->input_buffer_pos, buffer,
                                 input_len);
@@ -232,6 +250,15 @@ static airy_err_t stdio_gateway_start(void *gateway_impl)
                             AIRY_LOG_DEBUG("> ");
                         }
                     }
+                } else {
+                    /* 行长度超过 input_buffer：此前既不拷贝也不推进 pos，
+                     * 后续 fgets 永远无法容纳，select 循环空转且命令不再
+                     * 被处理。丢弃已缓存的半行并进入丢弃态，直到换行。 */
+                    AIRY_LOG_WARN("stdio input line exceeds buffer (%zu), dropped",
+                                  gateway->input_buffer_size);
+                    gateway->input_buffer_pos = 0;
+                    gateway->input_buffer[0] = '\0';
+                    gateway->discarding = true;
                 }
             } else {
                 /* stdin hit EOF or a read error (e.g. redirected to /dev/null or closed).
