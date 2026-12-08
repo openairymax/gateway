@@ -322,7 +322,7 @@ int handle_parse_error(http_gateway_t *gateway, struct MHD_Connection *connectio
   * OpenAI SDK 以 GET 探测模型清单，而聚合分发只认带体 POST；缺此路由时
   * 客户端拿到 404 并判定端点不可用。此处保留 HTTP 方法/路径交给协议入口，
   * 由 gw_proto_detect 按 /v1/ 归类为 LLM API 并输出 OpenAI 形状
-  * （{"object":"list","data":[...]}），模型来源仍是 gateway_biz 解析的
+  * （{"object":"list","data":[...]}），模型来源仍是 gateway-dispatch 解析的
   * 默认模型（与 chat/embeddings 同源）。
   */
 int handle_get_models(http_gateway_t *gateway, struct MHD_Connection *connection,

@@ -18,7 +18,7 @@
  * 调用 airy_sys_svc_call()（SYS_SVC_CALL=24）并经 gateway 注入的派发钩子
  * 路由到微核心服务 daemon，随后解包 JSON-RPC result 字段：
  *   - daemon_rpc_call（旧实现）返回解包后的 result JSON；
- *   - gw_svc_call（syscall 钩子内部传输）返回完整 JSON-RPC 响应。
+ *   - gateway_dispatch_svc_call（syscall 钩子内部传输）返回完整 JSON-RPC 响应。
  * 本函数保持 daemon_rpc_call 的返回语义（解包 result），使各调用点零改动。
  *
  * @param ns          命名空间（"sched"/"mem"/"agent"）

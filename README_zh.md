@@ -47,7 +47,7 @@
 | 传输层 | `src/gateway/` | HTTP、HTTP/2、WebSocket、SSE、Stdio 服务器；入口鉴权；协议桥接；hall 事件读写；南向 A-IPC 客户端面 |
 | 共享工具 | `src/utils/` | JSON-RPC 2.0 工具、syscall 路由、RPC 处理器、协议检测/转换、限流器 |
 
-业务委派（统一协议入口，`agent.run`/`tools/call`/embeddings/调度转发，能力注册表，PEP 缓存）为产品件，位于 `products/gateway_biz/`，由网关守护进程宿主装配，不属于 gateway 机制核。
+业务委派（统一协议入口，`agent.run`/`tools/call`/embeddings/调度转发，能力注册表，PEP 缓存）为产品件，位于 `products/gateway-dispatch/`，由网关守护进程宿主装配，不属于 gateway 机制核。
 
 同一份源文件清单通过 `cmake/gateway-sources.cmake` 与网关守护进程宿主共用。
 
