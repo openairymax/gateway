@@ -47,7 +47,7 @@ The library target `gateway` is built from two source areas:
 | Transports | `src/gateway/` | HTTP, HTTP/2, WebSocket, SSE, Stdio servers; endpoint authentication; protocol bridge; hall event read/write; southbound A-IPC client face |
 | Shared utilities | `src/utils/` | JSON-RPC 2.0 helpers, syscall router, RPC handler, protocol detect/convert, rate limiter |
 
-Business delegation (unified protocol entry, `agent.run`/`tools/call`/embeddings/scheduling forwarding, capability registry, PEP cache) is a product piece at `products/gateway_biz/`, assembled by the gateway daemon host and not part of the gateway mechanism core.
+Business delegation (unified protocol entry, `agent.run`/`tools/call`/embeddings/scheduling forwarding, capability registry, PEP cache) is a product piece at `products/gateway-dispatch/`, assembled by the gateway daemon host and not part of the gateway mechanism core.
 
 The same source list is shared with the gateway daemon host via `cmake/gateway-sources.cmake`.
 
