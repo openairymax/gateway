@@ -39,6 +39,34 @@ rpc_result_t create_error_result(int code, const char *message, const char *id_s
     return result;
 }
 
+/* 由请求 URL 判定 LLM 方法名；无 url 时回落 llm.unknown。 */
+static char *gw_llm_method_of(const char *url_path)
+{
+    if (!url_path)
+        return AIRY_STRDUP("llm.unknown");
+    if (strstr(url_path, "/chat/completions"))
+        return AIRY_STRDUP("llm.chat.completions");
+    if (strstr(url_path, "/completions"))
+        return AIRY_STRDUP("llm.completions");
+    if (strstr(url_path, "/embeddings"))
+        return AIRY_STRDUP("llm.embeddings");
+    return AIRY_STRDUP(url_path);
+}
+
+/* 由请求 id 生成 RPC 请求号：字符串原样、数字转十进制、缺省 null。 */
+static char *gw_llm_id_of(cJSON *root)
+{
+    cJSON *id_item = cJSON_GetObjectItem(root, "id");
+    if (cJSON_IsString(id_item))
+        return AIRY_STRDUP(id_item->valuestring);
+    if (cJSON_IsNumber(id_item)) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", id_item->valueint);
+        return AIRY_STRDUP(buf);
+    }
+    return AIRY_STRDUP("null");
+}
+
 cJSON *gw_llm_to_rpc(const char *request_data, size_t request_size,
                      char **out_method, char **out_id)
 {
@@ -46,37 +74,16 @@ cJSON *gw_llm_to_rpc(const char *request_data, size_t request_size,
     if (!root)
         return NULL;
 
-    const char *url_path =
-        cJSON_GetObjectItem(root, "url") ? cJSON_GetObjectItem(root, "url")->valuestring : NULL;
+    cJSON *url_item = cJSON_GetObjectItem(root, "url");
+    const char *url_path = url_item ? url_item->valuestring : NULL;
 
-    if (out_method) {
-        /* P0: url_path is NULL when the request has no "url" field (or a non-string),
-          * and strstr(NULL, ...) would crash; check NULL first and use the default path */
-        if (!url_path) {
-            *out_method = AIRY_STRDUP("llm.unknown");
-        } else if (strstr(url_path, "/chat/completions")) {
-            *out_method = AIRY_STRDUP("llm.chat.completions");
-        } else if (strstr(url_path, "/completions")) {
-            *out_method = AIRY_STRDUP("llm.completions");
-        } else if (strstr(url_path, "/embeddings")) {
-            *out_method = AIRY_STRDUP("llm.embeddings");
-        } else {
-            *out_method = AIRY_STRDUP(url_path);
-        }
-    }
+    /* P0: url_path is NULL when the request has no "url" field (or a non-string),
+     * and strstr(NULL, ...) would crash; the helper checks NULL first. */
+    if (out_method)
+        *out_method = gw_llm_method_of(url_path);
 
-    if (out_id) {
-        cJSON *id_item = cJSON_GetObjectItem(root, "id");
-        if (cJSON_IsString(id_item)) {
-            *out_id = AIRY_STRDUP(id_item->valuestring);
-        } else if (cJSON_IsNumber(id_item)) {
-            char buf[32];
-            snprintf(buf, sizeof(buf), "%d", id_item->valueint);
-            *out_id = AIRY_STRDUP(buf);
-        } else {
-            *out_id = AIRY_STRDUP("null");
-        }
-    }
+    if (out_id)
+        *out_id = gw_llm_id_of(root);
 
     cJSON *params = cJSON_CreateObject();
 

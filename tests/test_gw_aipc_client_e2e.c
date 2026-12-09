@@ -24,6 +24,7 @@
 #include "gateway_aipc_client.h"
 
 #include "airy_memory.h"
+#include "daemon_platform_ext.h"
 #include "platform.h"
 
 #include <cjson/cJSON.h>
@@ -32,7 +33,6 @@
 #include <stdatomic.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #include <errno.h>
@@ -135,20 +135,9 @@ static int mock_start(struct mock_server *m, const char *sock_path,
     snprintf(m->sock, sizeof(m->sock), "%s", sock_path);
     m->handler = handler;
     m->arg = arg;
-    m->listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    m->listen_fd = airy_sock_bind_unix(m->sock, 8, 0);
     if (m->listen_fd < 0)
         return -1;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", m->sock);
-    unlink(m->sock);
-    if (bind(m->listen_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
-        listen(m->listen_fd, 8) != 0) {
-        close(m->listen_fd);
-        m->listen_fd = -1;
-        return -1;
-    }
     m->running = 1;
     if (pthread_create(&m->thread, NULL, mock_thread_fn, m) != 0) {
         m->running = 0;

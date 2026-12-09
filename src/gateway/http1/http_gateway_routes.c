@@ -317,6 +317,53 @@ int handle_parse_error(http_gateway_t *gateway, struct MHD_Connection *connectio
 }
 
 /**
+  * @brief Handle GET /v1/models（OpenAI 兼容面，CC=2）
+  *
+  * OpenAI SDK 以 GET 探测模型清单，而聚合分发只认带体 POST；缺此路由时
+  * 客户端拿到 404 并判定端点不可用。此处保留 HTTP 方法/路径交给协议入口，
+  * 由 gw_proto_detect 按 /v1/ 归类为 LLM API 并输出 OpenAI 形状
+  * （{"object":"list","data":[...]}），模型来源仍是 gateway_biz 解析的
+  * 默认模型（与 chat/embeddings 同源）。
+  */
+int handle_get_models(http_gateway_t *gateway, struct MHD_Connection *connection,
+                      http_request_context_t *context)
+{
+    if (!gateway->owner || !gateway->owner->handler_slot.handler) {
+        return handle_not_found(gateway, connection, context);
+    }
+
+    gateway_http_request_t http_req = {0};
+    http_req.magic = GATEWAY_HTTP_REQUEST_MAGIC;
+    http_req.method = context->method ? context->method : "GET";
+    http_req.path = context->url ? context->url : "/v1/models";
+    http_req.body = "";
+    http_req.body_len = 0;
+
+    char *json_response = gateway->owner->handler_slot.handler(&http_req,
+                                                              gateway->owner->handler_slot.data);
+    if (!json_response) {
+        const char *err_msg = "{\"error\":{\"message\":\"Protocol handler failed\","
+                              "\"type\":\"server_error\"}}";
+        struct MHD_Response *response =
+            create_http_response_ex(gateway, connection, 500, err_msg, strlen(err_msg));
+        int ret = MHD_queue_response(connection, 500, response);
+        MHD_destroy_response(response);
+        return ret;
+    }
+
+    struct MHD_Response *response =
+        create_http_response_ex(gateway, connection, 200, json_response, strlen(json_response));
+
+    atomic_fetch_add(&gateway->requests_total, 1);
+    atomic_fetch_add(&gateway->bytes_sent, strlen(json_response));
+
+    int ret = MHD_queue_response(connection, 200, response);
+    MHD_destroy_response(response);
+    AIRY_FREE(json_response);
+    return ret;
+}
+
+/**
   * @brief HTTP route table (priority-ordered)
   *
   * auth_required：1=敏感面（入口鉴权门禁强制），
@@ -328,6 +375,7 @@ int handle_parse_error(http_gateway_t *gateway, struct MHD_Connection *connectio
   * 3. 3. Fall back to the default route (handle_not_found)
  */
 static const http_route_t http_routes[] = {{"POST", "/", handle_post_jsonrpc, 0, 1},
+                                           {"GET", "/v1/models", handle_get_models, 0, 1},
                                            {"POST", GW_SSE_RUN_STREAM_PATH, handle_run_stream_sse, 1, 1},
                                            {"GET", "/api/v1/hall/watch", handle_hall_watch_sse, 0, 1},
                                            {"OPTIONS", "*", handle_options_preflight, 0, 0},
@@ -338,8 +386,11 @@ static const http_route_t http_routes[] = {{"POST", "/", handle_post_jsonrpc, 0,
 /**
   * @brief 路由敏感性分类器（T-11a，SSoT：http_routes 表 auth_required 字段）
   *
-  * NULL 方法/URL 与未登记路由一律按公开面（0）处理——真实请求随后由
-  * find_http_route 走 404 兜底，无敏感数据可泄露。
+  * 纯表查询：只回答「该路由是否登记为敏感面」，未登记路由恒返回 0。
+  * 入口门禁还需考虑分发语义——gw_dispatch 会把任意非流式 POST 送入
+  * JSON-RPC/protocol entry（见 gw_dispatch），因此未登记 POST 同样属于
+  * 敏感面；该补充判定由 gw_auth_gate 负责，本分类器保持路由表单一
+  * 事实源语义（未登记=0，便于零行为测试钉死退役端点不再登记）。
  */
 int http_gateway_route_auth_required(const char *method, const char *url)
 {
@@ -392,15 +443,49 @@ static http_route_handler_t find_http_route(const char *method, const char *path
     return NULL;
 }
 
-/* 限流键：X-Forwarded-For → X-Real-IP → socket 对端地址；全不可得时
- * 归并到 _unresolved（同桶限流，不因取值失败而放行）。 */
-static const char *gw_client_ip(struct MHD_Connection *connection, char *buf, size_t sz)
+/* 代理头默认不信任：客户端可伪造 X-Forwarded-For 绕过限流。
+ * 仅当部署方显式设置 AIRY_GATEWAY_TRUST_PROXY=1（前置可信反代）时采用。 */
+static int gw_trust_proxy(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("AIRY_GATEWAY_TRUST_PROXY");
+        cached = (v && (v[0] == '1' || v[0] == 't' || v[0] == 'T')) ? 1 : 0;
+    }
+    return cached;
+}
+
+/* 取代理头中的首个地址（XFF 为逗号分隔列表），去尾空白后拷入 buf。 */
+static const char *gw_proxy_ip(struct MHD_Connection *connection, char *buf, size_t sz)
 {
     const char *ip = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Forwarded-For");
-    if (!ip)
+    if (!ip || !*ip)
         ip = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "X-Real-IP");
-    if (ip)
-        return ip;
+    if (!ip || !*ip)
+        return NULL;
+
+    const char *end = ip;
+    while (*end && *end != ',')
+        end++;
+    size_t n = (size_t)(end - ip);
+    while (n > 0 && (ip[n - 1] == ' ' || ip[n - 1] == '\t'))
+        n--;
+    if (n == 0 || n >= sz)
+        return NULL;
+    AIRY_MEMCPY(buf, ip, n);
+    buf[n] = '\0';
+    return buf;
+}
+
+/* 限流键：可信代理头 → socket 对端地址；全不可得时归并到 _unresolved
+ * （同桶限流，不因取值失败而放行）。 */
+static const char *gw_client_ip(struct MHD_Connection *connection, char *buf, size_t sz)
+{
+    if (gw_trust_proxy()) {
+        const char *pip = gw_proxy_ip(connection, buf, sz);
+        if (pip)
+            return pip;
+    }
 
     const union MHD_ConnectionInfo *cinfo =
         MHD_get_connection_info(connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS);
@@ -438,7 +523,12 @@ static int gw_rate_gate(http_gateway_t *gateway, struct MHD_Connection *connecti
 static int gw_auth_gate(http_gateway_t *gateway, struct MHD_Connection *connection,
                         const char *url, const char *method, int *ret)
 {
-    if (!http_gateway_route_auth_required(method, url))
+    int sensitive = http_gateway_route_auth_required(method, url);
+    /* gw_dispatch 会把任意非流式 POST（带 body/JSON）送入 JSON-RPC，
+     * 未登记路径因此同样可执行协议方法，必须一并纳入入口鉴权。 */
+    if (!sensitive && method && strcmp(method, "POST") == 0 && !is_streaming_route(method, url))
+        sensitive = 1;
+    if (!sensitive)
         return 0;
     return gateway_enforce_entry_auth(gateway, connection, ret);
 }

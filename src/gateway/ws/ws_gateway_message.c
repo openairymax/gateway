@@ -44,7 +44,7 @@ ws_message_t *ws_message_create(ws_message_type_t type, const char *session_id, 
     msg->type = type;
     msg->session_id = session_id ? AIRY_STRDUP(session_id) : NULL;
     msg->payload = payload ? cJSON_Duplicate(payload, 1) : NULL;
-    msg->timestamp_ns = gateway_time_ns();
+    msg->timestamp_ns = gateway_wall_ms() * 1000000ULL;
 
     return msg;
 }

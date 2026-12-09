@@ -35,10 +35,12 @@ extern "C" {
   * Cross-platform high-resolution time function。
   * Windows uses FILETIME, POSIX uses clock_gettime。
  *
-  * @return Current timestamp (ns), based on CLOCK_REALTIME/system boot time
+  * @return Current timestamp (ns), based on CLOCK_MONOTONIC/system boot time
  *
  * @threadsafe yes (read-only operation)
   * @note Precision: ~100ns on Windows, ~1ns on POSIX (hardware dependent)
+  * @note POSIX 使用 CLOCK_MONOTONIC：限流窗口以 it 计算，系统时间被 NTP
+  *       回拨时不得把窗口拉长（否则短时间内放行超出配额）。
  */
 static inline uint64_t gateway_time_ns(void)
 {
@@ -53,8 +55,30 @@ static inline uint64_t gateway_time_ns(void)
     return (uli.QuadPart - 116444736000000000ULL) * 100;
 #else
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+#endif
+}
+
+/**
+ * @brief 墙钟毫秒时间戳（面向协议对外字段）
+ *
+ * 与 gateway_time_ns 的单调时钟用途区分：对外事件时间戳必须是
+ * 可跨进程比较的墙钟时间，不能使用 CLOCK_MONOTONIC。
+ */
+static inline uint64_t gateway_wall_ms(void)
+{
+#ifdef _WIN32
+    FILETIME ft;
+    ULARGE_INTEGER uli;
+    GetSystemTimeAsFileTime(&ft);
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return (uli.QuadPart - 116444736000000000ULL) / 10000ULL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
 #endif
 }
 

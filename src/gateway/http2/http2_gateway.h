@@ -47,6 +47,7 @@ typedef struct http2_stream_context {
     char *path;
     char *content_type;
     char *origin;
+    char *authorization; /**< 入口鉴权凭证（Bearer），HTTP/2 无 query 参数通道 */
 
     uint8_t *request_body;
     size_t request_body_len;

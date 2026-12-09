@@ -21,9 +21,18 @@
 // @owner: team-B
 #include "gateway.h"
 #include "error.h"
+#include "gateway_rate_limiter.h"
 
 #include <stdio.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#define test_sleep_ms(ms) Sleep((DWORD)(ms))
+#else
+#include <unistd.h>
+#define test_sleep_ms(ms) usleep((useconds_t)(ms) * 1000)
+#endif
 
 static int g_tests_run = 0;
 static int g_tests_passed = 0;
@@ -106,6 +115,60 @@ static void test_null_safety(void)
     TEST_PASS();
 }
 
+/**
+ * @brief Verify the OpenAI-compatible model listing route is registered
+ *
+ * GET /v1/models 是 OpenAI SDK 的可用性探测入口；路由缺位会让客户端在
+ * 首个请求即判定服务不可用（真机 2027 端口曾复现 404）。
+ */
+extern int http_gateway_route_auth_required(const char *method, const char *url);
+
+static void test_v1_models_route(void)
+{
+    TEST_BEGIN("v1_models_get_route");
+
+    ASSERT_EQ(http_gateway_route_auth_required("GET", "/v1/models"), 1);
+    ASSERT_EQ(http_gateway_route_auth_required("GET", "/v1/unknown"), 0);
+
+    TEST_PASS();
+}
+
+/**
+ * @brief Verify the token bucket starts full and refills over time
+ *
+ * A fresh client used to start with zero tokens, so the first request of a
+ * low-rate policy was rejected. Remainders below one token were also dropped,
+ * making the delivered rate lower than configured.
+ */
+static void test_rate_limiter_bucket(void)
+{
+    TEST_BEGIN("rate_limiter_first_request_and_refill");
+
+    gateway_rate_limit_config_t cfg;
+    gateway_rate_limiter_get_default_config(&cfg);
+    cfg.enabled = true;
+    cfg.requests_per_second = 1;
+    cfg.requests_per_minute = 1440;
+    cfg.requests_per_hour = 0;
+    cfg.burst_size = 2;
+
+    gateway_rate_limiter_t *limiter = gateway_rate_limiter_create(&cfg);
+    ASSERT_NOT_NULL(limiter);
+
+    ASSERT_TRUE(gateway_rate_limiter_allow(limiter, "10.0.0.1"));
+    ASSERT_TRUE(gateway_rate_limiter_allow(limiter, "10.0.0.1"));
+    ASSERT_FALSE(gateway_rate_limiter_allow(limiter, "10.0.0.1"));
+
+    test_sleep_ms(1100);
+    ASSERT_TRUE(gateway_rate_limiter_allow(limiter, "10.0.0.1"));
+    ASSERT_FALSE(gateway_rate_limiter_allow(limiter, "10.0.0.1"));
+
+    ASSERT_TRUE(gateway_rate_limiter_allow(limiter, "10.0.0.2"));
+
+    gateway_rate_limiter_destroy(limiter);
+    TEST_PASS();
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -123,6 +186,14 @@ int main(int argc, char **argv)
 
     printf("[Safety Tests]\n");
     test_null_safety();
+    printf("\n");
+
+    printf("[Route Tests]\n");
+    test_v1_models_route();
+    printf("\n");
+
+    printf("[Rate Limiter Tests]\n");
+    test_rate_limiter_bucket();
     printf("\n");
 
     printf("========================================\n");

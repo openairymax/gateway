@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
+
+/**
+ * @file test_sse_slice.c
+ * @brief SSE 单事件超过读缓冲的分片交付回归（0.1.21 §45.23 P1-11）。
+ *
+ * 修复前：单帧大于 MHD 的 max 时直接返回流结束，事件被静默丢弃。
+ * 本用例用 socketpair 灌入一条 5KB 事件，固定 256 字节读取，断言
+ * 跨多次调用完整交付且逐字节等于 "data: <line>\n\n"。
+ */
+
+#ifndef _WIN32
+
+#include "../src/gateway/hall/gateway_sse_run_stream.c"
+
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define LINE_LEN 5000
+
+#define CHECK(cond)                                                            \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+            return 1;                                                          \
+        }                                                                      \
+    } while (0)
+
+int main(void)
+{
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+
+    static char line[LINE_LEN];
+    memset(line, 'a', sizeof(line));
+    line[0] = '{';
+    line[LINE_LEN - 1] = '}';
+    CHECK(write(sv[1], line, sizeof(line)) == (ssize_t)sizeof(line));
+    CHECK(write(sv[1], "\n", 1) == 1);
+    CHECK(shutdown(sv[1], SHUT_WR) == 0);
+
+    rs_sse_ctx_t rs;
+    memset(&rs, 0, sizeof(rs));
+    rs.fd = sv[0];
+
+    char out[LINE_LEN + 64];
+    size_t total = 0;
+    int calls = 0;
+    for (;;) {
+        ssize_t n = rs_content_reader(&rs, 0, out + total, 256);
+        if (n == MHD_CONTENT_READER_END_OF_STREAM)
+            break;
+        CHECK(n > 0 && (size_t)n <= 256);
+        total += (size_t)n;
+        CHECK(++calls < 1000);
+    }
+
+    size_t want = 6 + sizeof(line) + 2; /* "data: " + line + "\n\n" */
+    CHECK(total == want);
+    CHECK(calls > 1); /* 必须分片，不能一次直拷。 */
+    CHECK(memcmp(out, "data: ", 6) == 0);
+    CHECK(memcmp(out + 6, line, sizeof(line)) == 0);
+    CHECK(out[total - 2] == '\n' && out[total - 1] == '\n');
+
+    AIRY_FREE(rs.buf);
+    /* 读到 EOF 时 reader 已关闭 rs.fd 并置 -1，此处只兜底未关闭的情况。 */
+    if (rs.fd >= 0)
+        close(rs.fd);
+    close(sv[1]);
+    printf("sse large event slicing: PASSED\n");
+    return 0;
+}
+
+#else
+
+int main(void)
+{
+    return 0;
+}
+
+#endif

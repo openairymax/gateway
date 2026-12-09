@@ -281,6 +281,7 @@ if(BUILD_TESTS AND NOT WIN32)
     #  src/gateway/gateway_internal.h。）
     add_executable(test_gateway tests/test_gateway.c)
     target_compile_definitions(test_gateway PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_gateway PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/utils)
     target_link_libraries(test_gateway gateway)
     add_test(NAME gateway_test COMMAND test_gateway)
 
@@ -312,6 +313,46 @@ if(BUILD_TESTS AND NOT WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(test_gateway_auth gateway)
     add_test(NAME gateway_auth_test COMMAND test_gateway_auth)
+
+    # P1-10：对外事件时间戳必须取墙钟而非单调时钟。
+    add_executable(test_ws_wall_clock tests/test_ws_wall_clock.c)
+    target_compile_definitions(test_ws_wall_clock PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_ws_wall_clock PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/utils)
+    target_link_libraries(test_ws_wall_clock gateway)
+    add_test(NAME gateway_ws_wall_clock COMMAND test_ws_wall_clock)
+
+    # P1-11：单事件大于读缓冲时必须分片交付而非丢弃。
+    # 白盒包含 SSE 帧翻译实现文件（rs_content_reader 为 static），
+    # 故需自行补齐该 TU 的裸名 include 面（与 gateway PRIVATE 面同源）。
+    add_executable(test_sse_slice tests/test_sse_slice.c)
+    target_compile_definitions(test_sse_slice PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_sse_slice PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/utils
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/utils/syscall
+        ${COMMONS_DIR}/include
+        ${COMMONS_DIR}/utils/include
+        ${COMMONS_DIR}/utils/types
+        ${COMMONS_DIR}/utils/compat
+        ${COMMONS_DIR}/utils/error
+        ${COMMONS_DIR}/utils/logging
+        ${COMMONS_DIR}/utils/observability
+        ${COMMONS_DIR}/utils/memory
+        ${COMMONS_DIR}/utils/sync
+        ${COMMONS_DIR}/utils/ipc
+        ${COMMONS_DIR}/utils/string
+        ${COMMONS_DIR}/utils/ds
+        ${COMMONS_DIR}/utils/hall
+        ${COMMONS_DIR}/platform/include
+        ${SYSCALL_DIR}/include
+        ${COREKERN_DIR}/include
+    )
+    target_link_libraries(test_sse_slice gateway)
+    if(libmicrohttpd_FOUND)
+        target_link_libraries(test_sse_slice PRIVATE microhttpd)
+    endif()
+    add_test(NAME gateway_sse_large_event COMMAND test_sse_slice)
 
     # E2E：南向 A-IPC 统一客户端面往返（gw_aipc_call 分片聚合 /
     # gw_aipc_stream 连接下发 / gw_aipc_subscribe 握手 / 不可达快速失败）。

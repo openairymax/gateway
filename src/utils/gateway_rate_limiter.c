@@ -34,6 +34,7 @@
 typedef struct client_state {
     char *client_key;
     uint64_t tokens;
+    uint64_t token_rem_ns; /* 未能凑足一枚令牌的纳秒余数，跨调用累积 */
     uint64_t last_update_ns;
     uint32_t request_count_minute;
     uint32_t request_count_hour;
@@ -82,7 +83,8 @@ static uint32_t hash_string(const char *str, size_t table_size)
 /**
   * @brief Create a client state
  */
-static client_state_t *client_state_create(const char *client_key, uint64_t now_ns)
+static client_state_t *client_state_create(const char *client_key, uint64_t now_ns,
+                                           uint64_t initial_tokens)
 {
     client_state_t *state = AIRY_CALLOC(1, sizeof(client_state_t));
     if (!state)
@@ -94,7 +96,10 @@ static client_state_t *client_state_create(const char *client_key, uint64_t now_
         return NULL;
     }
 
-    state->tokens = 0;
+    /* 新客户端以满桶起步：首请求不应因"尚未攒够一枚令牌"被拒，
+     * 突发额度由 burst_size 约束，之后按 requests_per_second 补充。 */
+    state->tokens = initial_tokens;
+    state->token_rem_ns = 0;
     state->last_update_ns = now_ns;
     state->request_count_minute = 0;
     state->request_count_hour = 0;
@@ -140,7 +145,8 @@ static client_state_t *get_or_create_client_locked(gateway_rate_limiter_t *limit
         current = current->next;
     }
 
-    client_state_t *new_client = client_state_create(client_key, now_ns);
+    client_state_t *new_client =
+        client_state_create(client_key, now_ns, limiter->config.burst_size);
     if (!new_client)
         return NULL;
 
@@ -163,11 +169,23 @@ static void update_tokens(client_state_t *client, const gateway_rate_limit_confi
 
     uint64_t elapsed_ns = now_ns - client->last_update_ns;
 
-    uint64_t new_tokens = (elapsed_ns * config->requests_per_second) / 1000000000ULL;
+    /* 空闲超过 60s：桶必然已满，直接补满并清余数，同时避免
+     * elapsed_ns * requests_per_second 溢出。 */
+    if (elapsed_ns > 60000000000ULL) {
+        client->tokens = config->burst_size;
+        client->token_rem_ns = 0;
+        client->last_update_ns = now_ns;
+        return;
+    }
 
-    client->tokens += new_tokens;
+    /* 余数跨调用累积：单次不足一枚令牌的纳秒部分不再被丢弃，
+     * 否则低速率下实际放行量会系统性少于配置值。 */
+    uint64_t total_ns = client->token_rem_ns + elapsed_ns * config->requests_per_second;
+    client->tokens += total_ns / 1000000000ULL;
+    client->token_rem_ns = total_ns % 1000000000ULL;
     if (client->tokens > config->burst_size) {
         client->tokens = config->burst_size;
+        client->token_rem_ns = 0;
     }
 
     client->last_update_ns = now_ns;

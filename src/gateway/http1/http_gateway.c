@@ -452,49 +452,100 @@ static airy_err_t probe_listen(const char *host, uint16_t port)
 #endif
 }
 
+/* 0.1.6h：连接空闲超时默认 300s（原 30s），为长时 SSE 会话兜底。
+ * HTTP 线程池缺省按 CPU 核数自适应，下限 4、上限 32，避免在单核/
+ * 低端设备上无谓开线程。两者均可用环境变量显式覆盖。 */
+static void gw_env_uint(const char *name, unsigned int *out)
+{
+    const char *env = getenv(name);
+    unsigned long v;
+    if (!env)
+        return;
+    v = strtoul(env, NULL, 10);
+    if (v > 0)
+        *out = (unsigned int)v;
+}
+
+static unsigned int gw_pool_size(void)
+{
+    const char *env_threads = getenv("GATEWAY_HTTP_THREADS");
+    long nproc = 0;
+
+    if (env_threads) {
+        unsigned long v = strtoul(env_threads, NULL, 10);
+        if (v >= 1 && v <= 1024)
+            return (unsigned int)v;
+        return 4;
+    }
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    nproc = (long)si.dwNumberOfProcessors;
+#else
+    nproc = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    if (nproc >= 4)
+        return (nproc > 32) ? 32 : (unsigned int)nproc;
+    return 4;
+}
+
+/* WS-2 T-11c：显式 bind 地址（修复历史缺陷：MHD_start_daemon 此前
+ * 只传 port 从未传 host，无论配置什么 listen host，HTTP 面一律绑
+ * 全部接口——非回环暴露）。行为约定：
+ *   - host 为空 / "0.0.0.0" / "::"：不传 MHD_OPTION_SOCK_ADDR，
+ *     绑全部接口（显式声明的通配行为）；
+ *   - 其余 host：必须是合法 IPv4/IPv6 字面量，解析失败显性
+ *     fail-closed，禁止静默回落全网卡；
+ *   - MHD_OPTION_SOCK_ADDR 保存调用者指针不复制，sockaddr 嵌入
+ *     gateway 结构（生命周期覆盖至 MHD_stop_daemon）。 */
+static airy_err_t gw_bind_addr(http_gateway_t *gateway, struct sockaddr **out)
+{
+    struct sockaddr_in *sin;
+    struct sockaddr_in6 *sin6;
+
+    *out = NULL;
+    if (!gateway->host || !gateway->host[0] || strcmp(gateway->host, "0.0.0.0") == 0 ||
+        strcmp(gateway->host, "::") == 0)
+        return AIRY_SUCCESS;
+
+    __builtin_memset(&gateway->bind_addr, 0, sizeof(gateway->bind_addr));
+    sin = (struct sockaddr_in *)&gateway->bind_addr;
+    sin6 = (struct sockaddr_in6 *)&gateway->bind_addr;
+    if (inet_pton(AF_INET, gateway->host, &sin->sin_addr) == 1) {
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(gateway->port);
+#ifdef __APPLE__
+        sin->sin_len = sizeof(struct sockaddr_in);
+#endif
+    } else if (inet_pton(AF_INET6, gateway->host, &sin6->sin6_addr) == 1) {
+        sin6->sin6_family = AF_INET6;
+        sin6->sin6_port = htons(gateway->port);
+#ifdef __APPLE__
+        sin6->sin6_len = sizeof(struct sockaddr_in6);
+#endif
+    } else {
+        AIRY_LOG_ERROR("http_gateway_start: invalid listen host '%s' (IP literal required); "
+                       "fail-closed instead of binding all interfaces",
+                       gateway->host);
+        return AIRY_EINVAL;
+    }
+    *out = (struct sockaddr *)&gateway->bind_addr;
+    return AIRY_SUCCESS;
+}
+
 static airy_err_t http_gateway_start(void *gateway_impl)
 {
     http_gateway_t *gateway = (http_gateway_t *)gateway_impl;
 
     unsigned int conn_limit = gateway->connection_limit > 0 ? gateway->connection_limit : 1000;
-    /* 0.1.6h：连接空闲超时默认 300s（原 30s），为长时 SSE 会话兜底。
-     * 可用 GATEWAY_HTTP_TIMEOUT 环境变量显式覆盖。 */
     unsigned int conn_timeout = gateway->connection_timeout > 0 ? gateway->connection_timeout : 300;
+    unsigned int pool_size;
+    struct sockaddr *bind_addr = NULL;
+    airy_err_t rc;
 
-    const char *env_conn = getenv("GATEWAY_HTTP_CONN_LIMIT");
-    const char *env_timeout = getenv("GATEWAY_HTTP_TIMEOUT");
-    if (env_conn) {
-        unsigned long v = strtoul(env_conn, NULL, 10);
-        if (v > 0)
-            conn_limit = (unsigned int)v;
-    }
-    if (env_timeout) {
-        unsigned long v = strtoul(env_timeout, NULL, 10);
-        if (v > 0)
-            conn_timeout = (unsigned int)v;
-    }
-
-    /* HTTP 线程池大小（工业级目标：大型服务器吞吐可扩展）。
-     * GATEWAY_HTTP_THREADS 显式覆盖；缺省按 CPU 核数自适应，
-     * 下限 4、上限 32，避免在单核/低端设备上无谓开线程。 */
-    unsigned int pool_size = 4;
-    const char *env_threads = getenv("GATEWAY_HTTP_THREADS");
-    if (env_threads) {
-        unsigned long v = strtoul(env_threads, NULL, 10);
-        if (v >= 1 && v <= 1024)
-            pool_size = (unsigned int)v;
-    } else {
-        long nproc = 0;
-#ifdef _WIN32
-        SYSTEM_INFO si;
-        GetSystemInfo(&si);
-        nproc = (long)si.dwNumberOfProcessors;
-#else
-        nproc = sysconf(_SC_NPROCESSORS_ONLN);
-#endif
-        if (nproc >= 4)
-            pool_size = (nproc > 32) ? 32 : (unsigned int)nproc;
-    }
+    gw_env_uint("GATEWAY_HTTP_CONN_LIMIT", &conn_limit);
+    gw_env_uint("GATEWAY_HTTP_TIMEOUT", &conn_timeout);
+    pool_size = gw_pool_size();
 
     /* 版本对照取证：MHD_USE_* 宏值跨版本重排（见 GATEWAY_MHD_FLAGS
      * 注释），编译期头与运行时库不一致时此日志直接暴露错位。 */
@@ -502,41 +553,9 @@ static airy_err_t http_gateway_start(void *gateway_impl)
                   (unsigned)MHD_VERSION, MHD_get_version(), (unsigned)GATEWAY_MHD_FLAGS,
                   (unsigned)gateway->port);
 
-    /* WS-2 T-11c：显式 bind 地址（修复历史缺陷：MHD_start_daemon 此前
-     * 只传 port 从未传 host，无论配置什么 listen host，HTTP 面一律绑
-     * 全部接口——非回环暴露）。行为约定：
-     *   - host 为空 / "0.0.0.0" / "::"：不传 MHD_OPTION_SOCK_ADDR，
-     *     绑全部接口（显式声明的通配行为）；
-     *   - 其余 host：必须是合法 IPv4/IPv6 字面量，解析失败显性
-     *     fail-closed，禁止静默回落全网卡；
-     *   - MHD_OPTION_SOCK_ADDR 保存调用者指针不复制，sockaddr 嵌入
-     *     gateway 结构（生命周期覆盖至 MHD_stop_daemon）。 */
-    struct sockaddr *bind_addr = NULL;
-    if (gateway->host && gateway->host[0] && strcmp(gateway->host, "0.0.0.0") != 0 &&
-        strcmp(gateway->host, "::") != 0) {
-        __builtin_memset(&gateway->bind_addr, 0, sizeof(gateway->bind_addr));
-        struct sockaddr_in *sin = (struct sockaddr_in *)&gateway->bind_addr;
-        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&gateway->bind_addr;
-        if (inet_pton(AF_INET, gateway->host, &sin->sin_addr) == 1) {
-            sin->sin_family = AF_INET;
-            sin->sin_port = htons(gateway->port);
-#ifdef __APPLE__
-            sin->sin_len = sizeof(struct sockaddr_in);
-#endif
-        } else if (inet_pton(AF_INET6, gateway->host, &sin6->sin6_addr) == 1) {
-            sin6->sin6_family = AF_INET6;
-            sin6->sin6_port = htons(gateway->port);
-#ifdef __APPLE__
-            sin6->sin6_len = sizeof(struct sockaddr_in6);
-#endif
-        } else {
-            AIRY_LOG_ERROR("http_gateway_start: invalid listen host '%s' (IP literal required); "
-                           "fail-closed instead of binding all interfaces",
-                           gateway->host);
-            return AIRY_EINVAL;
-        }
-        bind_addr = (struct sockaddr *)&gateway->bind_addr;
-    }
+    rc = gw_bind_addr(gateway, &bind_addr);
+    if (rc != AIRY_SUCCESS)
+        return rc;
 
     gateway->daemon =
         MHD_start_daemon(GATEWAY_MHD_FLAGS, gateway->port, NULL, NULL,

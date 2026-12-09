@@ -47,7 +47,7 @@ The library target `gateway` is built from two source areas:
 | Transports | `src/gateway/` | HTTP, HTTP/2, WebSocket, SSE, Stdio servers; endpoint authentication; protocol bridge; hall event read/write; southbound A-IPC client face |
 | Shared utilities | `src/utils/` | JSON-RPC 2.0 helpers, syscall router, RPC handler, protocol detect/convert, rate limiter |
 
-Business delegation (unified protocol entry, `agent.run`/`tools/call`/embeddings/scheduling forwarding, capability registry, PEP cache) is a product piece at `products/gateway-dispatch/`, assembled by the gateway daemon host and not part of the gateway mechanism core.
+Business delegation (unified protocol entry, `agent.run`/`tools/call`/embeddings/scheduling forwarding, capability registry, PEP cache) is a product piece at `products/gateway_biz/`, assembled by the gateway daemon host and not part of the gateway mechanism core.
 
 The same source list is shared with the gateway daemon host via `cmake/gateway-sources.cmake`.
 
@@ -183,8 +183,7 @@ The gateway is configured through environment variables (there is no JSON config
 | `GATEWAY_HTTP2_MAX_STREAMS` / `GATEWAY_HTTP2_TIMEOUT` | HTTP/2 server tuning |
 | `GATEWAY_MAX_REQUEST_SIZE` | Maximum request body size |
 | `GATEWAY_PROTOCOL_HANDLER` | Protocol-handler selection |
-| `AIRY_LLM_SOCK` / `AIRY_LLM_TCP_ADDR` / `AIRY_LLM_TCP_PORT` | LLM backend endpoint |
-| `AIRY_AGENT_SOCK` / `AIRY_TOOL_SOCK` | Agent / tool backend endpoints |
+| `AIRY_AGENT_SOCK` | Override the agent backend socket used for run streaming |
 | `AIRY_AGENT_MODEL` | Default model for agent runs |
 | `AIRY_MAX_SESSIONS` / `AIRY_RATE_LIMIT_TABLE_SIZE` | Session and rate-limiter table sizes |
 | `AIRY_STDIO_BUFFER_SIZE` / `AIRY_GATEWAY_MEM_PUBLIC` | Stdio buffer size; public-memory flag |
