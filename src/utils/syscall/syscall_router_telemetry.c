@@ -122,43 +122,65 @@ airy_err_t airy_sys_telemetry_metrics(char **out_metrics)
     if (!metrics)
         return AIRY_ERR_OUT_OF_MEMORY;
 
-    /* Phase 3: task/agent counters are owned by sched_d; forward get_stats when
-      * the daemon is reachable, degrade to 0 otherwise (same as mem_d). */
+    /* 任务/代理计数由 sched_d 持有；记忆条数由 mem_d 持有。两个 daemon
+     * 均按 best-effort 采集：不可达时如实标注 available=false，不以 0 冒充。 */
     uint64_t total_tasks = 0;
     uint64_t agent_count = 0;
+    uint64_t active_tasks = 0;
+    uint64_t queued_tasks = 0;
+    int sched_ok = 0;
     {
-        /* 架构约束（2026-08-25）：统一经 syscall 派发（sched.get_stats）。
-         * best-effort：daemon 不可达或回执畸形时降级为 0（out_rc 传 NULL）。 */
         cJSON *root = syscall_fetch("sched", "get_stats", cJSON_CreateObject(), NULL);
         if (root) {
+            sched_ok = 1;
             cJSON *tt = cJSON_GetObjectItem(root, "total_tasks");
             cJSON *ac = cJSON_GetObjectItem(root, "agent_count");
+            cJSON *rt = cJSON_GetObjectItem(root, "running");
+            cJSON *pd = cJSON_GetObjectItem(root, "pending");
             if (cJSON_IsNumber(tt))
                 total_tasks = (uint64_t)tt->valuedouble;
             if (cJSON_IsNumber(ac))
                 agent_count = (uint64_t)ac->valuedouble;
+            if (cJSON_IsNumber(rt))
+                active_tasks = (uint64_t)rt->valuedouble;
+            if (cJSON_IsNumber(pd))
+                queued_tasks = (uint64_t)pd->valuedouble;
+            cJSON_Delete(root);
+        }
+    }
+
+    uint64_t mem_records = 0;
+    int mem_ok = 0;
+    {
+        cJSON *root = syscall_fetch("mem", "get_stats", cJSON_CreateObject(), NULL);
+        if (root) {
+            mem_ok = 1;
+            cJSON *rc = cJSON_GetObjectItem(root, "records");
+            if (cJSON_IsNumber(rc))
+                mem_records = (uint64_t)rc->valuedouble;
             cJSON_Delete(root);
         }
     }
 
     cJSON *runtime = cJSON_CreateObject();
-    uint64_t rec_count = 0, sess_count = 0, mem_writes = 0;
+    uint64_t sess_count = 0;
     time_t start = time(NULL);
     RUNTIME_LOCK();
-    rec_count = g_runtime.record_count;
     sess_count = g_runtime.session_count;
-    mem_writes = g_runtime.total_memory_writes;
     start = g_runtime.start_time;
     RUNTIME_UNLOCK();
     cJSON_AddNumberToObject(runtime, "total_tasks", (double)total_tasks);
-    cJSON_AddNumberToObject(runtime, "active_tasks", 0.0);
-    cJSON_AddNumberToObject(runtime, "memory_records", (double)rec_count);
+    cJSON_AddNumberToObject(runtime, "active_tasks", (double)active_tasks);
+    cJSON_AddNumberToObject(runtime, "queued_tasks", (double)queued_tasks);
     cJSON_AddNumberToObject(runtime, "active_sessions", (double)sess_count);
     cJSON_AddNumberToObject(runtime, "registered_agents", (double)agent_count);
-    cJSON_AddNumberToObject(runtime, "memory_writes", (double)mem_writes);
+    cJSON_AddNumberToObject(runtime, "memory_records", (double)mem_records);
+    cJSON_AddBoolToObject(runtime, "sched_available", sched_ok);
+    cJSON_AddBoolToObject(runtime, "mem_available", mem_ok);
     cJSON_AddItemToObject(metrics, "runtime", runtime);
 
-    cJSON_AddStringToObject(metrics, "status", "operational");
+    cJSON_AddStringToObject(metrics, "status",
+                            (sched_ok && mem_ok) ? "operational" : "degraded");
     /* uptime = 当前时间 − 启动时间；修复原先直接返回 epoch 秒的语义错误 */
     cJSON_AddNumberToObject(metrics, "uptime_seconds",
                             (double)(start > 0 ? time(NULL) - start : 0));
