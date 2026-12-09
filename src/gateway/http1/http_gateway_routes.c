@@ -225,6 +225,36 @@ int handle_health_check(http_gateway_t *gateway, struct MHD_Connection *connecti
 }
 
 /**
+  * @brief Handle GET /health/ready (CC=3)
+  *
+  * Kubernetes readinessProbe 语义：协议入口完成装配、实例可接流量即为
+  * ready。与 /health（liveness，恒 200）区分：未装配时返回 503，避免
+  * 编排器把未就绪实例纳入负载均衡。
+  */
+int handle_ready(http_gateway_t *gateway, struct MHD_Connection *connection,
+                 http_request_context_t *context)
+{
+    int ready = gateway && gateway->owner && gateway->owner->handler_slot.handler;
+    int status = ready ? 200 : 503;
+
+    char body[160];
+    int n = snprintf(body, sizeof(body),
+                     "{\"status\":\"%s\",\"service\":\"gateway\",\"version\":\""
+                     GATEWAY_VERSION "\"}",
+                     ready ? "ready" : "not_ready");
+    if (n <= 0 || (size_t)n >= sizeof(body))
+        return MHD_NO;
+
+    struct MHD_Response *response =
+        create_http_response_ex(gateway, connection, status, body, (size_t)n);
+    atomic_fetch_add(ready ? &gateway->requests_total : &gateway->requests_failed, 1);
+
+    int ret = MHD_queue_response(connection, status, response);
+    MHD_destroy_response(response);
+    return ret;
+}
+
+/**
   * @brief Handle GET /metrics (CC=2)
   *
   * T-11a 后鉴权由入口门禁统一强制（路由表 auth_required=1），本处理器
@@ -380,6 +410,7 @@ static const http_route_t http_routes[] = {{"POST", "/", handle_post_jsonrpc, 0,
                                            {"GET", "/api/v1/hall/watch", handle_hall_watch_sse, 0, 1},
                                            {"OPTIONS", "*", handle_options_preflight, 0, 0},
                                            {"GET", "/health", handle_health_check, 0, 0},
+                                           {"GET", "/health/ready", handle_ready, 0, 0},
                                            {"GET", "/metrics", handle_metrics_export, 0, 1},
                                            {NULL, NULL, handle_not_found, 0, 0}};
 

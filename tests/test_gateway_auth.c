@@ -60,6 +60,8 @@ static void auth_route_sensitive_matrix(void)
     /* 公开面：CORS 预检与健康探针（K8s liveness 不携带凭证） */
     CHECK(http_gateway_route_auth_required("OPTIONS", "/") == 0, "OPTIONS preflight is public");
     CHECK(http_gateway_route_auth_required("GET", "/health") == 0, "GET /health is public");
+    CHECK(http_gateway_route_auth_required("GET", "/health/ready") == 0,
+          "GET /health/ready is public");
 
     /* legacy /api/v1/chat/stream 路由已物理移除（退役端点），
      * 不再登记于 http_routes 表 → 分类器按未登记路由返回 0；防止无声再生。 */
