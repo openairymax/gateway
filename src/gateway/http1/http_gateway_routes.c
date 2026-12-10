@@ -268,18 +268,45 @@ int handle_metrics_export(http_gateway_t *gateway, struct MHD_Connection *connec
 {
     char *metrics_json = NULL;
     airy_err_t err = airy_sys_telemetry_metrics(&metrics_json);
+    cJSON *payload = (err == AIRY_SUCCESS && metrics_json) ? cJSON_Parse(metrics_json) : NULL;
+    AIRY_FREE(metrics_json);
 
-    if (err != AIRY_SUCCESS || !metrics_json) {
-        metrics_json = AIRY_STRDUP("{\"error\":\"failed to get metrics\"}");
+    int status = 200;
+    char *body = NULL;
+    if (payload) {
+        /* gateway 进程自身的计数器此前只写不读，运维侧只能看到 daemon
+         * 指标而看不到入口流量。作为 payload 的 gateway 子对象输出，
+         * 不改动 telemetry 的顶层结构。 */
+        cJSON *gw = cJSON_CreateObject();
+        if (gw) {
+            cJSON_AddNumberToObject(gw, "requests_total",
+                                    (double)atomic_load(&gateway->requests_total));
+            cJSON_AddNumberToObject(gw, "requests_failed",
+                                    (double)atomic_load(&gateway->requests_failed));
+            cJSON_AddNumberToObject(gw, "bytes_received",
+                                    (double)atomic_load(&gateway->bytes_received));
+            cJSON_AddNumberToObject(gw, "bytes_sent",
+                                    (double)atomic_load(&gateway->bytes_sent));
+            cJSON_AddItemToObject(payload, "gateway", gw);
+        }
+        body = cJSON_PrintUnformatted(payload);
+        cJSON_Delete(payload);
+    }
+
+    if (!body) {
+        status = 503;
+        body = AIRY_STRDUP("{\"error\":\"failed to get metrics\"}");
+        if (!body)
+            return MHD_NO;
     }
 
     struct MHD_Response *response =
-        create_http_response_ex(gateway, connection, 200, metrics_json, strlen(metrics_json));
-    AIRY_FREE(metrics_json);
+        create_http_response_ex(gateway, connection, status, body, strlen(body));
+    AIRY_FREE(body);
 
-    atomic_fetch_add(&gateway->requests_total, 1);
+    atomic_fetch_add(status == 200 ? &gateway->requests_total : &gateway->requests_failed, 1);
 
-    int ret = MHD_queue_response(connection, 200, response);
+    int ret = MHD_queue_response(connection, status, response);
     MHD_destroy_response(response);
 
     return ret;
