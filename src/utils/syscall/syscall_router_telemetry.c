@@ -213,3 +213,46 @@ airy_err_t airy_sys_telemetry_traces(const char *trace_id, char **out_traces)
     cJSON_Delete(traces);
     return AIRY_OK;
 }
+
+/* 单个依赖可达性：短超时探测，回执可解析即视为可达。 */
+static int gw_dep_up(const char *ns, const char *method)
+{
+    cJSON *result = syscall_probe(ns, method, GW_PROBE_TIMEOUT_MS);
+    if (!result)
+        return 0;
+    cJSON_Delete(result);
+    return 1;
+}
+
+/* 就绪探针：就绪的判据是运行时依赖真实可达，而不是进程内装配完成。
+ * sched/mem/monit 任一不可达即 503，编排器据此停止引流。 */
+char *gw_ready_json(int *status)
+{
+    int sched_ok = gw_dep_up("sched", "get_stats");
+    int mem_ok = gw_dep_up("mem", "get_stats");
+    int monit_ok = gw_dep_up("monit", "health_check");
+    int ready = sched_ok && mem_ok && monit_ok;
+
+    if (status)
+        *status = ready ? 200 : 503;
+
+    cJSON *body = cJSON_CreateObject();
+    if (!body)
+        return NULL;
+    cJSON_AddStringToObject(body, "status", ready ? "ready" : "not_ready");
+    cJSON_AddStringToObject(body, "service", "gateway");
+
+    cJSON *deps = cJSON_CreateObject();
+    if (!deps) {
+        cJSON_Delete(body);
+        return NULL;
+    }
+    cJSON_AddBoolToObject(deps, "sched", sched_ok);
+    cJSON_AddBoolToObject(deps, "mem", mem_ok);
+    cJSON_AddBoolToObject(deps, "monit", monit_ok);
+    cJSON_AddItemToObject(body, "dependencies", deps);
+
+    char *json = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    return json;
+}

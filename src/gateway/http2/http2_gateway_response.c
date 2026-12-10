@@ -11,6 +11,7 @@
 #define LOG_TAG "http2_gateway"
 #include "http2_gateway.h"
 #include "http2_gateway_internal.h"
+#include "syscall_router_internal.h"
 #include "compat.h"
 
 #include <stdio.h>
@@ -170,6 +171,17 @@ char *http2_handle_health(const http_gateway_t *base)
 /**
   * @brief Handle OPTIONS preflight requests
  */
+/**
+  * @brief Handle readiness probe requests GET /health/ready
+  *
+  * Shares the runtime-dependency probe with HTTP/1 so both protocols report
+  * the same readiness decision and status code.
+  */
+char *http2_handle_ready(int *status)
+{
+    return gw_ready_json(status);
+}
+
 char *http2_handle_preflight(void)
 {
     return AIRY_STRDUP("");

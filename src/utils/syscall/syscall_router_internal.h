@@ -107,6 +107,12 @@ int syscall_svc_call_unwrap(const char *ns, const char *method, const char *para
  * （可为 NULL）输出契约错误码。 */
 airy_err_t syscall_raw(const char *ns, const char *method, cJSON *params, char **out_result);
 cJSON *syscall_fetch(const char *ns, const char *method, cJSON *params, airy_err_t *out_rc);
+cJSON *syscall_probe(const char *ns, const char *method, int timeout_ms);
+
+/* 就绪探针共用出口（http1/http2 同一语义）：探测 sched/mem/monit 三个
+ * 运行时依赖，全部可达时 *status=200，否则 503；返回就绪 JSON（OWNER）。 */
+#define GW_PROBE_TIMEOUT_MS 1000
+char *gw_ready_json(int *status);
 
 /* C-5 收敛：syscall 契约错误统一出口。契约码经 airy_err_code_name/
  * airy_err_str 语义化后才可进入 JSON-RPC 用户面，禁止裸数值直出。 */

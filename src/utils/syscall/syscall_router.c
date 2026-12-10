@@ -127,6 +127,27 @@ cJSON *syscall_fetch(const char *ns, const char *method, cJSON *params, airy_err
 }
 
 /**
+ * @brief 就绪探测：以指定超时调用 daemon 方法并返回已解析的 result。
+ *
+ * 与 syscall_fetch 的区别在超时：就绪探测必须快速失败，不能沿用业务
+ * 调用的 30s 超时，否则编排器探针会被一个挂死的 daemon 拖到超时。
+ *
+ * @return result 对象（OWNER，cJSON_Delete）；不可达或回执畸形返回 NULL
+ */
+cJSON *syscall_probe(const char *ns, const char *method, int timeout_ms)
+{
+    char *result = NULL;
+    if (syscall_svc_call_unwrap(ns, method, "{}", timeout_ms, &result) != AIRY_SUCCESS) {
+        AIRY_FREE(result);
+        return NULL;
+    }
+
+    cJSON *root = cJSON_Parse(result);
+    AIRY_FREE(result);
+    return root;
+}
+
+/**
  * @brief C-5 收敛：syscall 契约错误统一出口（五域 route 共用，禁止副本漂移）。
  *
  * 契约码先语义化（符号名 + 可读描述）再进入 JSON-RPC error.message，

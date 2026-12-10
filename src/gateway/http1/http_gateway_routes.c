@@ -227,27 +227,29 @@ int handle_health_check(http_gateway_t *gateway, struct MHD_Connection *connecti
 /**
   * @brief Handle GET /health/ready (CC=3)
   *
-  * Kubernetes readinessProbe 语义：协议入口完成装配、实例可接流量即为
-  * ready。与 /health（liveness，恒 200）区分：未装配时返回 503，避免
-  * 编排器把未就绪实例纳入负载均衡。
+  * Kubernetes readinessProbe 语义：仅当协议入口装配完成且 sched/mem/monit
+  * 三个运行时依赖真实可达时返回 200，其余返回 503。与 /health（liveness，
+  * 恒 200）区分，避免编排器把依赖缺失的实例纳入负载均衡。
   */
 int handle_ready(http_gateway_t *gateway, struct MHD_Connection *connection,
                  http_request_context_t *context)
 {
-    int ready = gateway && gateway->owner && gateway->owner->handler_slot.handler;
-    int status = ready ? 200 : 503;
+    int assembled = gateway && gateway->owner && gateway->owner->handler_slot.handler;
+    int status = 503;
+    char *body = assembled ? gw_ready_json(&status) : NULL;
 
-    char body[160];
-    int n = snprintf(body, sizeof(body),
-                     "{\"status\":\"%s\",\"service\":\"gateway\",\"version\":\""
-                     GATEWAY_VERSION "\"}",
-                     ready ? "ready" : "not_ready");
-    if (n <= 0 || (size_t)n >= sizeof(body))
-        return MHD_NO;
+    if (!body) {
+        status = 503;
+        body = AIRY_STRDUP("{\"status\":\"not_ready\",\"service\":\"gateway\"}");
+        if (!body)
+            return MHD_NO;
+    }
 
     struct MHD_Response *response =
-        create_http_response_ex(gateway, connection, status, body, (size_t)n);
-    atomic_fetch_add(ready ? &gateway->requests_total : &gateway->requests_failed, 1);
+        create_http_response_ex(gateway, connection, status, body, strlen(body));
+    AIRY_FREE(body);
+
+    atomic_fetch_add(status == 200 ? &gateway->requests_total : &gateway->requests_failed, 1);
 
     int ret = MHD_queue_response(connection, status, response);
     MHD_destroy_response(response);
