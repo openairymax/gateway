@@ -84,7 +84,7 @@ void http2_process_request(nghttp2_session *session, int32_t stream_id, void *us
             response_json = http2_handle_health(&gw->base);
         } else if (ctx->path && strcmp(ctx->path, "/health/ready") == 0) {
             AIRY_LOG_DEBUG("readiness probe request (stream_id=%d)", ctx->stream_id);
-            response_json = http2_handle_ready(&ctx->response_status);
+            response_json = http2_ready(&ctx->response_status);
         } else {
             AIRY_LOG_WARN("GET path not found: %s (stream_id=%d)", ctx->path ? ctx->path : "(null)",
                      ctx->stream_id);

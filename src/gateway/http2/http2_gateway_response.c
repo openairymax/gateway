@@ -177,7 +177,7 @@ char *http2_handle_health(const http_gateway_t *base)
   * Shares the runtime-dependency probe with HTTP/1 so both protocols report
   * the same readiness decision and status code.
   */
-char *http2_handle_ready(int *status)
+char *http2_ready(int *status)
 {
     return gw_ready_json(status);
 }
