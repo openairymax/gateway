@@ -200,18 +200,30 @@ airy_err_t airy_sys_telemetry_traces(const char *trace_id, char **out_traces)
 {
     if (!out_traces)
         return AIRY_ERR_INVALID_PARAM;
+    *out_traces = NULL;
 
-    /* 诚实语义：gateway 进程内无 trace 存储后端（trace 落库由 daemon 侧
-     * heapstore 负责，观察端点应经 daemon 转发），不再伪造 "completed"
-     * 假 trace。返回空数组，避免对外提供不存在的观测数据。 */
-    (void)trace_id;
-    cJSON *traces = cJSON_CreateArray();
-    if (!traces)
+    /* trace 的存储后端在 monit_d：经 monit.trace_list 取已记录的轨迹，
+     * 可选 trace_id 精确过滤。daemon 不可达时返回错误，而不是用空数组
+     * 把“观测链路断了”伪装成“没有轨迹”。 */
+    cJSON *params = cJSON_CreateObject();
+    if (!params)
+        return AIRY_ERR_OUT_OF_MEMORY;
+    if (trace_id && trace_id[0])
+        cJSON_AddStringToObject(params, "trace_id", trace_id);
+
+    airy_err_t rc = AIRY_SUCCESS;
+    cJSON *root = syscall_fetch("monit", "trace_list", params, &rc);
+    if (!root)
+        return rc == AIRY_SUCCESS ? AIRY_ERR_STATE_ERROR : rc;
+
+    cJSON *arr = cJSON_GetObjectItem(root, "traces");
+    char *json = cJSON_IsArray(arr) ? cJSON_PrintUnformatted(arr) : cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json)
         return AIRY_ERR_OUT_OF_MEMORY;
 
-    *out_traces = cJSON_PrintUnformatted(traces);
-    cJSON_Delete(traces);
-    return AIRY_OK;
+    *out_traces = json;
+    return AIRY_SUCCESS;
 }
 
 /* 单个依赖可达性：短超时探测，回执可解析即视为可达。 */
