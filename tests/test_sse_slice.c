@@ -76,8 +76,14 @@ int main(void)
 
 #else
 
+#include <stdio.h>
+
+/* Windows 面没有 socketpair(2)，本用例的分片交付无法在此平台构造输入。
+ * 空 main 会以 0 退出并看起来像通过，必须显式记为 SKIP——判据缺席与
+ * 判据通过是两种结论，不能共用一个退出码而不留痕。 */
 int main(void)
 {
+    printf("SKIP: SSE slicing test needs POSIX socketpair\n");
     return 0;
 }
 
