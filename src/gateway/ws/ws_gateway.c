@@ -42,6 +42,10 @@
 #include <pthread.h>
 #endif
 
+/* 协议表定义在 ws_gateway_callback.c。数组声明要求元素类型完整，故声明
+ * 落在本 TU 而非共享契约头（理由见 ws_gateway_internal.h 末尾）。 */
+extern const struct lws_protocols ws_protocols[];
+
 #ifndef _WIN32
 /**
   * @brief libwebsockets event-loop thread

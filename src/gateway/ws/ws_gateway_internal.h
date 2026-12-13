@@ -32,7 +32,6 @@ extern "C" {
  * only pulled in by the ws_gateway*.c units that call lws APIs). */
 struct lws;
 struct lws_context;
-struct lws_protocols;
 struct cJSON;
 
 /**
@@ -111,15 +110,12 @@ int handle_ws_rpc_request(ws_gateway_t *gateway, ws_connection_context_t *contex
 int handle_ws_unknown_message(struct lws *wsi, const char *unknown_type);
 int handle_ws_closed(ws_gateway_t *gateway, ws_connection_context_t **context_ptr, void *user);
 
-#ifdef GATEWAY_HAS_WS
-/* Event callback dispatch (ws_gateway_callback.c)。此处只留不完整声明：
- * 本头是生命周期/消息/回调三个 TU 与 daemon 侧共用的面，一旦在此拉入
- * <libwebsockets.h>，每个包含者都会继承 lws 头——而 lws-misc.h 以 realloc
- * 作形参名，在 AIRY_COMPLIANCE_STRICT 下沉进 banned_functions.h 的毒化域，
- * 不调 lws API 的 TU（如 daemons/gateway_d/src/svc.c）也会编译失败。
- * 完整头由真正调用 lws API 的三个 .c 各自包含。 */
-extern const struct lws_protocols ws_protocols[];
-#endif /* GATEWAY_HAS_WS */
+/* Event callback dispatch 的协议表 const struct lws_protocols ws_protocols[]
+ * 不在此声明：数组声明要求元素类型完整，而本头刻意不拉入 <libwebsockets.h>
+ * ——lws-misc.h 以 realloc 作形参名，在 AIRY_COMPLIANCE_STRICT 下会落进
+ * banned_functions.h 的毒化域，把不调 lws API 的包含者（如 daemon 侧
+ * svc.c）一并判红。表只在定义者 ws_gateway_callback.c 与消费者
+ * ws_gateway.c 之间可见，两者各自在 GATEWAY_HAS_WS 分支包含完整头。 */
 
 #ifdef __cplusplus
 }
