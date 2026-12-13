@@ -23,6 +23,7 @@
 #ifdef GATEWAY_HAS_WS
 
 #include <cjson/cJSON.h>
+#include <libwebsockets.h>
 
 #include <cjson_helpers.h>
 #include <stdio.h>
