@@ -14,29 +14,17 @@
 // @owner: team-B
 #include "http_gateway.h"
 
-#include "../../../commons/utils/error/error.h"
-#include "../utils/gateway_protocol_handler.h"
-#include "../utils/gateway_rate_limiter.h"
-#include "../utils/gateway_rpc_handler.h"
-#include "../utils/gateway_utils.h"
-#include "jsonrpc_helpers.h"
-#include "syscall_router.h"
-#include "error.h"
-#include "airy_memory.h"
-#include "logging.h"
-#include "platform.h"
-
+/*
+ * 请求侧只需 deps 聚合包含区与协议入口头；不再逐项复制主文件包含列表，
+ * 避免两单元之间形成 10 行以上的机械重复窗口（G26）。deps 头携带
+ * microhttpd，故也置于 GATEWAY_HAS_HTTP 守卫内。
+ */
 #ifdef GATEWAY_HAS_HTTP
 
-#include <microhttpd.h>
-#ifdef AIRY_HAS_CJSON
-#include <cjson/cJSON.h>
-#endif
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "atomic_compat.h"
+#include "http_gateway_deps.h"
+#include "../../../commons/utils/error/error.h"
+#include "../utils/gateway_protocol_handler.h"
+#include "error.h"
 
 void gateway_apply_security_headers(struct MHD_Response *response)
 {
