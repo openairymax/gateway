@@ -39,6 +39,7 @@ set(GATEWAY_COMMON_SOURCES
     ${GATEWAY_SRC_BASE}/src/gateway/hall/gateway_sse_run_stream.c
     # HTTP/1.1 家族（含 HTTP/2 共用基类生命周期 SSoT，无条件编译）
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway.c
+    ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_request.c
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_base.c
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_routes.c
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_sse.c
