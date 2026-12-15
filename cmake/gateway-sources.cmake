@@ -42,6 +42,7 @@ set(GATEWAY_COMMON_SOURCES
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_request.c
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_base.c
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_routes.c
+    ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_handlers.c
     ${GATEWAY_SRC_BASE}/src/gateway/http1/http_gateway_sse.c
     # 南向 A-IPC 统一客户端面（AF_UNIX 唯一合法落点，门禁 N2）
     ${GATEWAY_SRC_BASE}/src/gateway/aipc/gateway_aipc_client.c
