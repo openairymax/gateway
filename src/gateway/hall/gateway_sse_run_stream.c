@@ -227,16 +227,50 @@ static ssize_t rs_keepalive(rs_sse_ctx_t *rs, char *buf, size_t max)
 /* 等到 agent_d 可读或心跳截止；0 表示心跳到期，需立即上行保活帧 */
 static int rs_poll_input(rs_sse_ctx_t *rs)
 {
-    uint64_t now = airy_time_ms();
     if (!rs->last_tx_ms)
-        rs->last_tx_ms = now;
+        rs->last_tx_ms = airy_time_ms();
     uint64_t deadline = rs->last_tx_ms + RS_SSE_KEEPALIVE_MS;
-    int wait_ms = now >= deadline ? 0 : (int)(deadline - now);
     struct pollfd pfd;
     pfd.fd = rs->fd;
     pfd.events = POLLIN;
     pfd.revents = 0;
-    return poll(&pfd, 1, wait_ms);
+    for (;;) {
+        uint64_t now = airy_time_ms();
+        int wait_ms = now >= deadline ? 0 : (int)(deadline - now);
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr >= 0 || errno != EINTR)
+            return pr;
+    }
+}
+
+/* 从 agent_d 读取一块数据并追加到行缓冲：1 有进展，0 EOF，-1 致命错误。 */
+static int rs_recv_step(rs_sse_ctx_t *rs)
+{
+    char tmp[4096];
+    ssize_t n = recv(rs->fd, tmp, sizeof(tmp), 0);
+    if (n > 0)
+        return rs_append(rs, tmp, (size_t)n) ? 1 : -1;
+    if (n == 0)
+        return 0;
+    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+        return 1;
+    return -1;
+}
+
+/* 上游 EOF：关闭 fd，排空缓冲中无换行收尾的最后一行，无尾巴则结束流。 */
+static ssize_t rs_finish_eof(rs_sse_ctx_t *rs, char *buf, size_t max)
+{
+    rs->eof = 1;
+    if (rs->fd >= 0)
+        close(rs->fd);
+    rs->fd = -1;
+    char *tail = rs_take_line(rs);
+    if (tail) {
+        rs->last_tx_ms = airy_time_ms();
+        return rs_emit(rs, tail, buf, max);
+    }
+    rs->done = 1;
+    return MHD_CONTENT_READER_END_OF_STREAM;
 }
 
 /* MHD content reader：从 agent_d socket 拉事件帧并翻译为 SSE data: 帧。
@@ -267,39 +301,18 @@ static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
         }
         int pr = rs_poll_input(rs);
         if (pr < 0) {
-            if (errno == EINTR)
-                continue;
             rs->done = 1;
             return MHD_CONTENT_READER_END_OF_STREAM;
         }
         if (pr == 0)
             return rs_keepalive(rs, buf, max);
-        char tmp[4096];
-        ssize_t n = recv(rs->fd, tmp, sizeof(tmp), 0);
-        if (n > 0) {
-            if (!rs_append(rs, tmp, (size_t)n))
-                return MHD_CONTENT_READER_END_OF_STREAM;
-            continue;
-        }
-        if (n == 0) {
-            rs->eof = 1;
-            close(rs->fd);
-            rs->fd = -1;
-            /* 排空缓冲中剩余无 \n 尾巴的一行 */
-            char *tail = rs_take_line(rs);
-            if (tail) {
-                rs->last_tx_ms = airy_time_ms();
-                return rs_emit(rs, tail, buf, max);
-            }
+        int step = rs_recv_step(rs);
+        if (step == 0)
+            return rs_finish_eof(rs, buf, max);
+        if (step < 0) {
             rs->done = 1;
             return MHD_CONTENT_READER_END_OF_STREAM;
         }
-        if (errno == EINTR)
-            continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            continue;
-        rs->done = 1;
-        return MHD_CONTENT_READER_END_OF_STREAM;
     }
 }
 
