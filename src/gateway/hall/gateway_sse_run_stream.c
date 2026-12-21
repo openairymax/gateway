@@ -31,12 +31,13 @@
 #include <cjson/cJSON.h>
 
 #include <errno.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifndef _WIN32
+
+#include <poll.h>
 
 #define RS_SSE_BUF_CAP (64 * 1024)
 
