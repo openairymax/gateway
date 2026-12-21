@@ -187,38 +187,40 @@ static ssize_t rs_serve_pend(rs_sse_ctx_t *rs, char *buf, size_t max)
     return (ssize_t)take;
 }
 
-/* 交付一帧：能整帧放进 max 就直拷，否则转入暂存分片交付。 */
-static ssize_t rs_emit(rs_sse_ctx_t *rs, char *frame, char *buf, size_t max)
+/* 交付一段文本：能放进 max 就直拷，否则转入暂存分片交付。
+ * owned 非空表示调用方已分配/移交所有权，lit 仅在 owned 为空时使用。 */
+static ssize_t rs_stage(rs_sse_ctx_t *rs, const char *lit, char *owned,
+                        size_t len, char *buf, size_t max)
 {
-    size_t fl = strlen(frame);
-    if (fl <= max) {
-        AIRY_MEMCPY(buf, frame, fl);
-        AIRY_FREE(frame);
-        return (ssize_t)fl;
+    if (len <= max) {
+        AIRY_MEMCPY(buf, owned ? owned : lit, len);
+        AIRY_FREE(owned);
+        return (ssize_t)len;
     }
-    rs->pend = frame;
-    rs->pend_len = fl;
+    if (!owned) {
+        owned = (char *)AIRY_MALLOC(len);
+        if (!owned)
+            return MHD_CONTENT_READER_END_OF_STREAM;
+        AIRY_MEMCPY(owned, lit, len);
+    }
+    rs->pend = owned;
+    rs->pend_len = len;
     rs->pend_off = 0;
     return rs_serve_pend(rs, buf, max);
 }
 
-/* 交付一帧 SSE 心跳注释；客户端按规范忽略 ':' 行，MHD 视作连接活动 */
-static ssize_t rs_emit_keepalive(rs_sse_ctx_t *rs, char *buf, size_t max)
+/* 交付一帧：整帧放得进 max 就直拷，否则转入暂存分片交付。 */
+static ssize_t rs_emit(rs_sse_ctx_t *rs, char *frame, char *buf, size_t max)
 {
-    size_t kl = sizeof(rs_sse_keepalive) - 1;
+    return rs_stage(rs, NULL, frame, strlen(frame), buf, max);
+}
+
+/* 交付一帧 SSE 心跳注释；客户端按规范忽略 ':' 行，MHD 视作连接活动 */
+static ssize_t rs_keepalive(rs_sse_ctx_t *rs, char *buf, size_t max)
+{
     rs->last_tx_ms = airy_time_ms();
-    if (kl <= max) {
-        AIRY_MEMCPY(buf, rs_sse_keepalive, kl);
-        return (ssize_t)kl;
-    }
-    char *kp = (char *)AIRY_MALLOC(kl + 1);
-    if (!kp)
-        return MHD_CONTENT_READER_END_OF_STREAM;
-    AIRY_MEMCPY(kp, rs_sse_keepalive, kl + 1);
-    rs->pend = kp;
-    rs->pend_len = kl;
-    rs->pend_off = 0;
-    return rs_serve_pend(rs, buf, max);
+    return rs_stage(rs, rs_sse_keepalive, NULL,
+                    sizeof(rs_sse_keepalive) - 1, buf, max);
 }
 
 /* 等到 agent_d 可读或心跳截止；0 表示心跳到期，需立即上行保活帧 */
@@ -270,7 +272,7 @@ static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
             return MHD_CONTENT_READER_END_OF_STREAM;
         }
         if (pr == 0)
-            return rs_emit_keepalive(rs, buf, max);
+            return rs_keepalive(rs, buf, max);
         char tmp[4096];
         ssize_t n = recv(rs->fd, tmp, sizeof(tmp), 0);
         if (n > 0) {
