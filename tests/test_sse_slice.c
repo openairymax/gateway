@@ -7,7 +7,8 @@
  *
  * 修复前：单帧大于 MHD 的 max 时直接返回流结束，事件被静默丢弃。
  * 本用例用 socketpair 灌入一条 5KB 事件，固定 256 字节读取，断言
- * 跨多次调用完整交付且逐字节等于 "data: <line>\n\n"。
+ * 跨多次调用完整交付且逐字节等于 "data: <line>\n\n"；随后断言空闲
+ * 到心跳点交付 ": keepalive\n\n" 注释帧且同样支持分片。
  */
 
 #ifndef _WIN32
@@ -70,7 +71,29 @@ int main(void)
     if (rs.fd >= 0)
         close(rs.fd);
     close(sv[1]);
-    printf("sse large event slicing: PASSED\n");
+
+    /* 心跳：agent_d 长时间无字节时，到心跳截止点必须交付注释帧，
+     * 且超过 max 时同样走暂存分片，不得截断或返回 0 忙等。 */
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    rs_sse_ctx_t hb;
+    memset(&hb, 0, sizeof(hb));
+    hb.fd = sv[0];
+    hb.last_tx_ms = airy_time_ms() - RS_SSE_KEEPALIVE_MS - 1;
+    char hbout[64];
+    size_t hbtotal = 0;
+    const size_t hbwant = sizeof(": keepalive\n\n") - 1;
+    while (hbtotal < hbwant) {
+        ssize_t n = rs_content_reader(&hb, 0, hbout + hbtotal, 8);
+        CHECK(n > 0 && (size_t)n <= 8);
+        hbtotal += (size_t)n;
+    }
+    CHECK(hbtotal == hbwant);
+    CHECK(memcmp(hbout, ": keepalive\n\n", hbtotal) == 0);
+    AIRY_FREE(hb.pend);
+    AIRY_FREE(hb.buf);
+    close(hb.fd);
+    close(sv[1]);
+    printf("sse large event slicing + keepalive: PASSED\n");
     return 0;
 }
 

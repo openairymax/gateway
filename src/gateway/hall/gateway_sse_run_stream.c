@@ -30,6 +30,8 @@
 
 #include <cjson/cJSON.h>
 
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +44,11 @@
  * the client waits before re-attempting a paused turn. */
 #define GW_SSE_RETRY_MS 800
 
+/* SSE 心跳间隔：必须小于 MHD 连接空闲超时（gateway_d 默认 30s），
+ * 否则 LLM 冷加载/长思考期间无字节上行会被判空闲断链。 */
+#define RS_SSE_KEEPALIVE_MS 10000
+static const char rs_sse_keepalive[] = ": keepalive\n\n";
+
 /* run_stream SSE 翻译上下文（仅帧缓冲与 agent_d socket，无业务状态） */
 typedef struct {
     int fd;
@@ -50,6 +57,7 @@ typedef struct {
     size_t len;
     size_t cap;
     int eof;
+    uint64_t last_tx_ms;
     /* 单帧超过 MHD 读缓冲时暂存于此，分多次交付（SSE 是字节流，
      * 跨 reader 调用切分合法），避免直接截断连接。 */
     char *pend;
@@ -194,7 +202,43 @@ static ssize_t rs_emit(rs_sse_ctx_t *rs, char *frame, char *buf, size_t max)
     return rs_serve_pend(rs, buf, max);
 }
 
-/* MHD content reader：从 agent_d socket 拉事件帧并翻译为 SSE data: 帧 */
+/* 交付一帧 SSE 心跳注释；客户端按规范忽略 ':' 行，MHD 视作连接活动 */
+static ssize_t rs_emit_keepalive(rs_sse_ctx_t *rs, char *buf, size_t max)
+{
+    size_t kl = sizeof(rs_sse_keepalive) - 1;
+    rs->last_tx_ms = airy_time_ms();
+    if (kl <= max) {
+        AIRY_MEMCPY(buf, rs_sse_keepalive, kl);
+        return (ssize_t)kl;
+    }
+    char *kp = (char *)AIRY_MALLOC(kl + 1);
+    if (!kp)
+        return MHD_CONTENT_READER_END_OF_STREAM;
+    AIRY_MEMCPY(kp, rs_sse_keepalive, kl + 1);
+    rs->pend = kp;
+    rs->pend_len = kl;
+    rs->pend_off = 0;
+    return rs_serve_pend(rs, buf, max);
+}
+
+/* 等到 agent_d 可读或心跳截止；0 表示心跳到期，需立即上行保活帧 */
+static int rs_poll_input(rs_sse_ctx_t *rs)
+{
+    uint64_t now = airy_time_ms();
+    if (!rs->last_tx_ms)
+        rs->last_tx_ms = now;
+    uint64_t deadline = rs->last_tx_ms + RS_SSE_KEEPALIVE_MS;
+    int wait_ms = now >= deadline ? 0 : (int)(deadline - now);
+    struct pollfd pfd;
+    pfd.fd = rs->fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    return poll(&pfd, 1, wait_ms);
+}
+
+/* MHD content reader：从 agent_d socket 拉事件帧并翻译为 SSE data: 帧。
+ * 空闲等待经 poll 有界化：到心跳点主动交付注释帧，避免 MHD/代理按
+ * 连接空闲超时切断仍在思考的执行流。 */
 static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
 {
     (void)pos;
@@ -203,17 +247,30 @@ static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
         return MHD_CONTENT_READER_END_OF_STREAM;
     if (max < 8)
         return MHD_CONTENT_READER_END_OF_STREAM;
-    if (rs->pend)
+    if (rs->pend) {
+        rs->last_tx_ms = airy_time_ms();
         return rs_serve_pend(rs, buf, max);
+    }
 
     for (;;) {
         char *frame = rs_take_line(rs);
-        if (frame)
+        if (frame) {
+            rs->last_tx_ms = airy_time_ms();
             return rs_emit(rs, frame, buf, max);
+        }
         if (rs->eof) {
             rs->done = 1;
             return MHD_CONTENT_READER_END_OF_STREAM;
         }
+        int pr = rs_poll_input(rs);
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            rs->done = 1;
+            return MHD_CONTENT_READER_END_OF_STREAM;
+        }
+        if (pr == 0)
+            return rs_emit_keepalive(rs, buf, max);
         char tmp[4096];
         ssize_t n = recv(rs->fd, tmp, sizeof(tmp), 0);
         if (n > 0) {
@@ -227,15 +284,19 @@ static ssize_t rs_content_reader(void *cls, uint64_t pos, char *buf, size_t max)
             rs->fd = -1;
             /* 排空缓冲中剩余无 \n 尾巴的一行 */
             char *tail = rs_take_line(rs);
-            if (tail)
+            if (tail) {
+                rs->last_tx_ms = airy_time_ms();
                 return rs_emit(rs, tail, buf, max);
+            }
             rs->done = 1;
             return MHD_CONTENT_READER_END_OF_STREAM;
         }
         if (errno == EINTR)
             continue;
-        /* EAGAIN 等：短暂让出后重试（保持流存活） */
-        return 0;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            continue;
+        rs->done = 1;
+        return MHD_CONTENT_READER_END_OF_STREAM;
     }
 }
 
@@ -306,6 +367,7 @@ int handle_run_stream_sse(http_gateway_t *gateway, struct MHD_Connection *connec
         return gw_sse_send_json_error(gateway, connection, 500, "Out of memory");
     }
     rs->fd = fd;
+    rs->last_tx_ms = airy_time_ms();
 
     struct MHD_Response *response =
         MHD_create_response_from_callback(MHD_SIZE_UNKNOWN, 4096, rs_content_reader, rs,
