@@ -15,6 +15,21 @@
 #include "http_gateway_deps.h"
 #include "compat.h"
 
+/* 统一 JSON 响应交付：创建响应、释放正文、按状态记计数并入队。
+ * body 所有权转入本函数，调用方无需再释放。 */
+static int gw_reply_json(http_gateway_t *gateway,
+                         struct MHD_Connection *connection,
+                         int status, char *body)
+{
+    struct MHD_Response *response =
+        create_http_response_ex(gateway, connection, status, body, strlen(body));
+    AIRY_FREE(body);
+    atomic_fetch_add(status == 200 ? &gateway->requests_total : &gateway->requests_failed, 1);
+    int ret = MHD_queue_response(connection, status, response);
+    MHD_destroy_response(response);
+    return ret;
+}
+
 /**
   * @brief Handle JSON-RPC POST requests (CC=3)
  */
@@ -112,15 +127,7 @@ int handle_ready(http_gateway_t *gateway, struct MHD_Connection *connection,
             return MHD_NO;
     }
 
-    struct MHD_Response *response =
-        create_http_response_ex(gateway, connection, status, body, strlen(body));
-    AIRY_FREE(body);
-
-    atomic_fetch_add(status == 200 ? &gateway->requests_total : &gateway->requests_failed, 1);
-
-    int ret = MHD_queue_response(connection, status, response);
-    MHD_destroy_response(response);
-    return ret;
+    return gw_reply_json(gateway, connection, status, body);
 }
 
 /**
@@ -167,16 +174,7 @@ int handle_metrics_export(http_gateway_t *gateway, struct MHD_Connection *connec
             return MHD_NO;
     }
 
-    struct MHD_Response *response =
-        create_http_response_ex(gateway, connection, status, body, strlen(body));
-    AIRY_FREE(body);
-
-    atomic_fetch_add(status == 200 ? &gateway->requests_total : &gateway->requests_failed, 1);
-
-    int ret = MHD_queue_response(connection, status, response);
-    MHD_destroy_response(response);
-
-    return ret;
+    return gw_reply_json(gateway, connection, status, body);
 }
 
 /**
