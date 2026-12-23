@@ -154,6 +154,14 @@
           "perm": "cap:llm.admin"
         },
         {
+          "name": "save_provider",
+          "perm": "cap:llm.admin"
+        },
+        {
+          "name": "delete_provider",
+          "perm": "cap:llm.admin"
+        },
+        {
           "name": "complete_stream"
         },
         {
