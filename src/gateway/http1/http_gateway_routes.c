@@ -166,8 +166,10 @@ static const http_route_t http_routes[] = {{"POST", "/", handle_post_jsonrpc, 0,
                                            {"GET", "/api/v1/hall/watch", handle_hall_watch_sse, 0, 1},
                                            {"OPTIONS", "*", handle_options_preflight, 0, 0},
                                            {"GET", "/health", handle_health_check, 0, 0},
+                                           {"GET", "/api/v1/health", handle_health_check, 0, 0},
                                            {"GET", "/health/ready", handle_ready, 0, 0},
                                            {"GET", "/metrics", handle_metrics_export, 0, 1},
+                                           {"GET", "/api/v1/metrics", handle_metrics_export, 0, 1},
                                            {NULL, NULL, handle_not_found, 0, 0}};
 
 /**
