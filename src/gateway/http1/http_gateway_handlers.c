@@ -31,7 +31,7 @@ static int gw_reply_json(http_gateway_t *gateway,
 }
 
 /** OpenAI 风格错误信封携带正 HTTP 状态码；JSON-RPC 负码仍按 200 返回。 */
-static int http_status_for_body(const char *body)
+static int http_status(const char *body)
 {
     cJSON *root = cJSON_Parse(body);
     cJSON *err = root ? cJSON_GetObjectItemCaseSensitive(root, "error") : NULL;
@@ -59,7 +59,7 @@ int handle_post_jsonrpc(http_gateway_t *gateway, struct MHD_Connection *connecti
         MHD_destroy_response(response);
         return ret;
     }
-    int status = http_status_for_body(json_response);
+    int status = http_status(json_response);
     struct MHD_Response *response =
         create_http_response_ex(gateway, connection, status, json_response, strlen(json_response));
 

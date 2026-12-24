@@ -83,8 +83,7 @@ static int ws_auth_ok(struct lws *wsi)
             size_t n = strcspn(p, "&");
             if (n >= sizeof(qkey))
                 n = sizeof(qkey) - 1;
-            memcpy(qkey, p, n);
-            qkey[n] = '\0';
+            snprintf(qkey, sizeof(qkey), "%.*s", (int)n, p);
         }
     }
     if (lws_get_peer_simple(wsi, ip, sizeof(ip)) == NULL)
