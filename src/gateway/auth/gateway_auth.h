@@ -84,13 +84,13 @@ gw_auth_verdict_t gw_auth_decide(int route_sensitive, int key_valid, int key_con
  *
  * @param local 1=回环对端；0=非回环
  */
-void gw_auth_scope_set_local(int local);
+void gw_local_set(int local);
 
 /**
  * @brief 读取当前分发线程的对端本地性标记。
  * @return 1=回环；0=非回环或未设置
  */
-int gw_auth_scope_is_local(void);
+int gw_local_is(void);
 
 #ifdef __cplusplus
 }

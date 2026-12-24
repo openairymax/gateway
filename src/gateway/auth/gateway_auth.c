@@ -100,12 +100,12 @@ gw_auth_verdict_t gw_auth_decide(int route_sensitive, int key_valid, int key_con
 
 static GW_SCOPE_TLS int g_gw_scope_local;
 
-void gw_auth_scope_set_local(int local)
+void gw_local_set(int local)
 {
     g_gw_scope_local = local ? 1 : 0;
 }
 
-int gw_auth_scope_is_local(void)
+int gw_local_is(void)
 {
     return g_gw_scope_local;
 }

@@ -199,9 +199,9 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
     case LWS_CALLBACK_RECEIVE: {
         char peer[64] = {0};
         lws_get_peer_simple(wsi, peer, sizeof(peer));
-        gw_auth_scope_set_local(gw_auth_addr_is_loopback(peer));
+        gw_local_set(gw_auth_addr_is_loopback(peer));
         int rc = ws_recv(gateway, wsi, context, in, len);
-        gw_auth_scope_set_local(0);
+        gw_local_set(0);
         return rc;
     }
 

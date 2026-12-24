@@ -415,8 +415,8 @@ int handle_http_request(void *cls, struct MHD_Connection *connection, const char
     if (strcmp(method, "POST") == 0 && upload_data && *upload_data_size > 0)
         return gw_body_append(gateway, connection, context, upload_data, upload_data_size);
 
-    gw_auth_scope_set_local(gateway_peer_is_loopback(connection));
+    gw_local_set(gateway_peer_is_loopback(connection));
     int dispatched = gw_dispatch(gateway, connection, context, url, method);
-    gw_auth_scope_set_local(0);
+    gw_local_set(0);
     return dispatched;
 }
