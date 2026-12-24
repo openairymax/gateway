@@ -18,6 +18,7 @@
 #include "jsonrpc_helpers.h"
 
 #include "airy_memory.h"
+#include "daemon_metric.h"
 #include "error.h"
 
 #ifdef GATEWAY_HAS_WS
@@ -228,6 +229,8 @@ int handle_ws_established(ws_gateway_t *gateway, ws_connection_context_t **conte
 
     atomic_fetch_add(&gateway->connections_total, 1);
     atomic_fetch_add(&gateway->connections_active, 1);
+    dm_metric_set("airy_connection_health",
+                  (double)atomic_load(&gateway->connections_active), "count");
 
     return 0;
 }
@@ -339,6 +342,8 @@ int handle_ws_closed(ws_gateway_t *gateway, ws_connection_context_t **context_pt
         return 0;
 
     atomic_fetch_sub(&gateway->connections_active, 1);
+    dm_metric_set("airy_connection_health",
+                  (double)atomic_load(&gateway->connections_active), "count");
 
     if (context->session_id)
         AIRY_FREE(context->session_id);
