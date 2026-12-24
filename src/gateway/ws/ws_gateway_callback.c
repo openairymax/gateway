@@ -14,6 +14,7 @@
 #include "ws_gateway_internal.h"
 
 #include "gateway_utils.h"
+#include "gateway_auth.h"
 #include "jsonrpc_helpers.h"
 
 #include "airy_memory.h"
@@ -62,6 +63,36 @@ static void ws_err_reply(struct lws *wsi, int code, const char *msg)
     if (err_parsed)
         cJSON_Delete(err_parsed);
     AIRY_FREE(error_json);
+}
+
+/* 入口鉴权：WS 与 HTTP 共用同一策略（gateway_auth）。已配置 API key 时
+ * 必须携带 Authorization: Bearer 或 ?api_key=；未配置时仅回环对端放行。 */
+static int ws_auth_ok(struct lws *wsi)
+{
+    char auth[512] = {0};
+    char args[512] = {0};
+    char qkey[256] = {0};
+    char ip[64] = {0};
+
+    if (lws_hdr_copy(wsi, auth, sizeof(auth) - 1, WSI_TOKEN_HTTP_AUTHORIZATION) < 0)
+        auth[0] = '\0';
+    if (lws_hdr_copy(wsi, args, sizeof(args) - 1, WSI_TOKEN_HTTP_URI_ARGS) > 0) {
+        const char *p = strstr(args, "api_key=");
+        if (p) {
+            p += 8;
+            size_t n = strcspn(p, "&");
+            if (n >= sizeof(qkey))
+                n = sizeof(qkey) - 1;
+            memcpy(qkey, p, n);
+            qkey[n] = '\0';
+        }
+    }
+    if (lws_get_peer_simple(wsi, ip, sizeof(ip)) == NULL)
+        ip[0] = '\0';
+    int kv = gw_auth_key_matches(auth, qkey[0] ? qkey : NULL);
+    int kc = gw_auth_key_configured();
+    int lb = gw_auth_addr_is_loopback(ip);
+    return gw_auth_decide(1, kv, kc, lb) == GW_AUTH_ALLOW;
 }
 
 static int ws_est(ws_gateway_t *gateway, struct lws *wsi,
@@ -160,6 +191,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 
     switch (reason) {
     case LWS_CALLBACK_ESTABLISHED:
+        if (!ws_auth_ok(wsi)) {
+            AIRY_LOG_WARN("WebSocket entry auth denied, closing connection");
+            return -1;
+        }
         return ws_est(gateway, wsi, &context, &user);
 
     case LWS_CALLBACK_RECEIVE:
