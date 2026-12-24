@@ -91,3 +91,21 @@ gw_auth_verdict_t gw_auth_decide(int route_sensitive, int key_valid, int key_con
 
     return peer_loopback ? GW_AUTH_ALLOW : GW_AUTH_DENY; /* 无配置：仅回环放行 */
 }
+
+#if defined(_MSC_VER)
+#define GW_SCOPE_TLS __declspec(thread)
+#else
+#define GW_SCOPE_TLS __thread
+#endif
+
+static GW_SCOPE_TLS int g_gw_scope_local;
+
+void gw_auth_scope_set_local(int local)
+{
+    g_gw_scope_local = local ? 1 : 0;
+}
+
+int gw_auth_scope_is_local(void)
+{
+    return g_gw_scope_local;
+}

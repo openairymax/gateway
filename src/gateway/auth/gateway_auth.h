@@ -76,6 +76,22 @@ int gw_auth_addr_is_loopback(const char *addr);
 gw_auth_verdict_t gw_auth_decide(int route_sensitive, int key_valid, int key_configured,
                                  int peer_loopback);
 
+/**
+ * @brief 标记当前传输线程处理的是否为回环对端请求。
+ *
+ * 传输层在调用分发入口前设置，分发层据此决定是否信任调用方自报的
+ * 授权主体与风险豁免字段。默认 0（非回环，fail-closed）。
+ *
+ * @param local 1=回环对端；0=非回环
+ */
+void gw_auth_scope_set_local(int local);
+
+/**
+ * @brief 读取当前分发线程的对端本地性标记。
+ * @return 1=回环；0=非回环或未设置
+ */
+int gw_auth_scope_is_local(void);
+
 #ifdef __cplusplus
 }
 #endif

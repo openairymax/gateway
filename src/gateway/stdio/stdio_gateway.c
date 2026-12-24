@@ -14,6 +14,7 @@
 #include "stdio_gateway.h"
 
 #include "../utils/gateway_rpc_handler.h"
+#include "../auth/gateway_auth.h"
 #include "../utils/gateway_utils.h"
 #include "jsonrpc_helpers.h"
 #include "syscall_router.h"
@@ -103,10 +104,12 @@ static char *handle_jsonrpc(stdio_gateway_t *gateway, const char *json_str)
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcast-function-type"
+    gw_auth_scope_set_local(1);
     rpc_result_t result = gateway_rpc_handle_request(
         request,
         (int (*)(const char *, char **, void *))gateway->owner->handler_slot.handler,
         gateway->owner->handler_slot.data);
+    gw_auth_scope_set_local(0);
 #pragma GCC diagnostic pop
 
     return rpc_take_resp(&result);
