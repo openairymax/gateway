@@ -30,6 +30,18 @@ static int gw_reply_json(http_gateway_t *gateway,
     return ret;
 }
 
+/** OpenAI 风格错误信封携带正 HTTP 状态码；JSON-RPC 负码仍按 200 返回。 */
+static int http_status_for_body(const char *body)
+{
+    cJSON *root = cJSON_Parse(body);
+    cJSON *err = root ? cJSON_GetObjectItemCaseSensitive(root, "error") : NULL;
+    cJSON *code = err ? cJSON_GetObjectItemCaseSensitive(err, "code") : NULL;
+    int status = (cJSON_IsNumber(code) && code->valuedouble >= 400.0 &&
+                  code->valuedouble <= 599.0) ? (int)code->valuedouble : 200;
+    cJSON_Delete(root);
+    return status;
+}
+
 /**
   * @brief Handle JSON-RPC POST requests (CC=3)
  */
@@ -47,14 +59,15 @@ int handle_post_jsonrpc(http_gateway_t *gateway, struct MHD_Connection *connecti
         MHD_destroy_response(response);
         return ret;
     }
+    int status = http_status_for_body(json_response);
     struct MHD_Response *response =
-        create_http_response_ex(gateway, connection, 200, json_response, strlen(json_response));
+        create_http_response_ex(gateway, connection, status, json_response, strlen(json_response));
 
-    atomic_fetch_add(&gateway->requests_total, 1);
+    atomic_fetch_add(status < 400 ? &gateway->requests_total : &gateway->requests_failed, 1);
     atomic_fetch_add(&gateway->bytes_received, context->body_len);
     atomic_fetch_add(&gateway->bytes_sent, strlen(json_response));
 
-    int ret = MHD_queue_response(connection, 200, response);
+    int ret = MHD_queue_response(connection, status, response);
     MHD_destroy_response(response);
     AIRY_FREE(json_response);
     return ret;
