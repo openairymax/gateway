@@ -23,8 +23,10 @@
 /* southbound A-IPC unified client face */
 #include "gateway_aipc_client.h"
 
+#include "airy_defaults.h"
 #include "airy_memory.h"
 #include "airy_run_stream.h"
+#include "daemon_platform_ext.h"
 #include "logging.h"
 #include "platform.h"
 
@@ -35,9 +37,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _WIN32
-
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <poll.h>
+#endif
 
 #define RS_SSE_BUF_CAP (64 * 1024)
 
@@ -52,7 +58,7 @@ static const char rs_sse_keepalive[] = ": keepalive\n\n";
 
 /* run_stream SSE 翻译上下文（仅帧缓冲与 agent_d socket，无业务状态） */
 typedef struct {
-    int fd;
+    airy_sock_t fd;
     int done;
     char *buf;
     size_t len;
@@ -74,12 +80,16 @@ static void rs_resolve_agent_sock(char *out, size_t out_size)
         AIRY_STRNCPY_TERM(out, env, out_size);
         return;
     }
+#ifdef _WIN32
+    snprintf(out, out_size, "127.0.0.1:%u", (unsigned)AIRY_PORT_AGENT_D);
+#else
     const char *run_dir = airy_runtime_dir();
     if (run_dir && *run_dir) {
         snprintf(out, out_size, "%s/agent.sock", run_dir);
     } else {
         AIRY_STRNCPY_TERM(out, "agent.sock", out_size);
     }
+#endif
 }
 
 /* 公开流式方法 -> daemon 方法名；缺省（旧客户端不带 method）沿用
@@ -115,7 +125,7 @@ static char *rs_build_request(const cJSON *params, const char *daemon_method)
 /* 连接 agent.sock 并发送 run_stream 请求；返回 fd（-1 失败）。
  * 连接 + 请求下发收口到统一 A-IPC 客户端面
  * （gw_aipc_stream 过渡态，poll_timeout 0 = 保持阻塞 recv 语义）。 */
-static int rs_connect(const char *sock_path, const char *req_json)
+static airy_sock_t rs_connect(const char *sock_path, const char *req_json)
 {
     return gw_aipc_stream(sock_path, req_json, 0);
 }
@@ -225,35 +235,54 @@ static ssize_t rs_keepalive(rs_sse_ctx_t *rs, char *buf, size_t max)
 }
 
 /* 等到 agent_d 可读或心跳截止；0 表示心跳到期，需立即上行保活帧 */
+static int rs_poll_wait(airy_sock_t fd, int wait_ms)
+{
+#ifdef _WIN32
+    WSAPOLLFD pfd;
+    pfd.fd = fd;
+    pfd.events = POLLRDNORM;
+    pfd.revents = 0;
+    for (;;) {
+        int pr = WSAPoll(&pfd, 1, wait_ms);
+        if (pr >= 0)
+            return pr;
+        if (WSAGetLastError() != WSAEINTR)
+            return -1;
+    }
+#else
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    for (;;) {
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr >= 0)
+            return pr;
+        if (errno != EINTR)
+            return -1;
+    }
+#endif
+}
+
 static int rs_poll_input(rs_sse_ctx_t *rs)
 {
     if (!rs->last_tx_ms)
         rs->last_tx_ms = airy_time_ms();
     uint64_t deadline = rs->last_tx_ms + RS_SSE_KEEPALIVE_MS;
-    struct pollfd pfd;
-    pfd.fd = rs->fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    for (;;) {
-        uint64_t now = airy_time_ms();
-        int wait_ms = now >= deadline ? 0 : (int)(deadline - now);
-        int pr = poll(&pfd, 1, wait_ms);
-        if (pr >= 0 || errno != EINTR)
-            return pr;
-    }
+    uint64_t now = airy_time_ms();
+    int wait_ms = now >= deadline ? 0 : (int)(deadline - now);
+    return rs_poll_wait(rs->fd, wait_ms);
 }
 
 /* 从 agent_d 读取一块数据并追加到行缓冲：1 有进展，0 EOF，-1 致命错误。 */
 static int rs_recv_step(rs_sse_ctx_t *rs)
 {
     char tmp[4096];
-    ssize_t n = recv(rs->fd, tmp, sizeof(tmp), 0);
+    ssize_t n = airy_sock_recv_block(rs->fd, tmp, sizeof(tmp));
     if (n > 0)
         return rs_append(rs, tmp, (size_t)n) ? 1 : -1;
     if (n == 0)
         return 0;
-    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
-        return 1;
     return -1;
 }
 
@@ -261,9 +290,9 @@ static int rs_recv_step(rs_sse_ctx_t *rs)
 static ssize_t rs_finish_eof(rs_sse_ctx_t *rs, char *buf, size_t max)
 {
     rs->eof = 1;
-    if (rs->fd >= 0)
-        close(rs->fd);
-    rs->fd = -1;
+    if (rs->fd != AIRY_INVALID_SOCKET)
+        airy_sock_close(rs->fd);
+    rs->fd = AIRY_INVALID_SOCKET;
     char *tail = rs_take_line(rs);
     if (tail) {
         rs->last_tx_ms = airy_time_ms();
@@ -321,8 +350,8 @@ static void rs_content_free(void *cls)
     rs_sse_ctx_t *rs = (rs_sse_ctx_t *)cls;
     if (!rs)
         return;
-    if (rs->fd >= 0)
-        close(rs->fd);
+    if (rs->fd != AIRY_INVALID_SOCKET)
+        airy_sock_close(rs->fd);
     AIRY_FREE(rs->pend);
     AIRY_FREE(rs->buf);
     AIRY_FREE(rs);
@@ -370,16 +399,16 @@ int handle_run_stream_sse(http_gateway_t *gateway, struct MHD_Connection *connec
 
     char agent_sock[256];
     rs_resolve_agent_sock(agent_sock, sizeof(agent_sock));
-    int fd = rs_connect(agent_sock, req_json);
+    airy_sock_t fd = rs_connect(agent_sock, req_json);
     AIRY_FREE(req_json);
-    if (fd < 0) {
-        AIRY_LOG_WARN("run_stream: agent.sock connect failed (%s)", agent_sock);
+    if (fd == AIRY_INVALID_SOCKET) {
+        AIRY_LOG_WARN("run_stream: agent endpoint connect failed (%s)", agent_sock);
         return gw_sse_send_unavail(gateway, connection, GW_SSE_RETRY_MS);
     }
 
     rs_sse_ctx_t *rs = (rs_sse_ctx_t *)AIRY_CALLOC(1, sizeof(rs_sse_ctx_t));
     if (!rs) {
-        close(fd);
+        airy_sock_close(fd);
         return gw_sse_send_json_error(gateway, connection, 500, "Out of memory");
     }
     rs->fd = fd;
@@ -402,25 +431,3 @@ int handle_run_stream_sse(http_gateway_t *gateway, struct MHD_Connection *connec
     MHD_destroy_response(response);
     return ret;
 }
-
-#else /* _WIN32 */
-
-/*
- * Windows stub for POST /api/v1/agent/run/stream.
- *
- * The full streaming endpoint relays agent_d stream frames over a POSIX
- * Unix-domain socket; Windows has no equivalent UDS transport yet, so the
- * route stays registered (route table remains the SSoT for both platforms)
- * but answers 501 Not Implemented explicitly instead of silently falling
- * through to a generic 404. Keeps the HTTP API surface identical across
- * platforms until a named-pipe transport lands (#128 Windows milestone).
- */
-int handle_run_stream_sse(http_gateway_t *gateway, struct MHD_Connection *connection,
-                          http_request_context_t *context)
-{
-    (void)context;
-    return gw_sse_send_json_error(gateway, connection, 501,
-                                  "agent.run_stream not implemented on Windows");
-}
-
-#endif /* _WIN32 */
