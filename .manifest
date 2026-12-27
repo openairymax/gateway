@@ -141,6 +141,10 @@
           "name": "probe"
         },
         {
+          "name": "reload_config",
+          "perm": "cap:llm.admin"
+        },
+        {
           "name": "health_check"
         },
         {
