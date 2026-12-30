@@ -67,6 +67,18 @@ typedef struct gateway_handler_adapter {
  * 结果经 response_json 回传；空适配器或内部 handler 返回空均报错返回。 */
 int gw_handler_adapt(const char *request_json, char **response_json, void *user_data);
 
+/* 宿主注入的运行态快照（/metrics 与 /health 的探针输出源）。 */
+typedef struct {
+    uint64_t request_count;
+    uint64_t error_count;
+    uint64_t success_count;
+    double avg_time_ms;
+    uint64_t min_time_ms;
+    uint64_t max_time_ms;
+    uint32_t current_concurrent;
+    uint32_t peak_concurrent;
+} gateway_stats_snapshot_t;
+
 typedef struct gateway_ops {
     int (*start)(void *impl);
     void (*destroy)(void *impl);

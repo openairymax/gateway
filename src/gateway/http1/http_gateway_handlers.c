@@ -99,11 +99,19 @@ int handle_health_check(http_gateway_t *gateway, struct MHD_Connection *connecti
                         http_request_context_t *context)
 {
 
-    char health_json[320];
+    char detail[64] = "ok";
+    int healthy = 1;
+    if (gateway && gateway->health_probe) {
+        detail[0] = '\0';
+        healthy = gateway->health_probe(gateway->probe_data, detail, sizeof(detail)) ? 1 : 0;
+    }
+    char health_json[384];
     int n = snprintf(health_json, sizeof(health_json),
-                     "{\"status\":\"healthy\",\"service\":\"gateway\",\"version\":\""
-                     GATEWAY_VERSION "\",\"build\":\"%s\",\"epoch\":%llu}",
-                     airy_build_id(), (unsigned long long)gateway->epoch_s);
+                     "{\"status\":\"%s\",\"healthy\":%s,\"service\":\"gateway\","
+                     "\"version\":\"" GATEWAY_VERSION "\",\"build\":\"%s\",\"epoch\":%llu,"
+                     "\"detail\":\"%s\"}",
+                     healthy ? "healthy" : "degraded", healthy ? "true" : "false",
+                     airy_build_id(), (unsigned long long)gateway->epoch_s, detail);
     if (n <= 0 || (size_t)n >= sizeof(health_json)) {
         return MHD_NO;
     }
@@ -174,6 +182,15 @@ int handle_metrics_export(http_gateway_t *gateway, struct MHD_Connection *connec
                                     (double)atomic_load(&gateway->bytes_received));
             cJSON_AddNumberToObject(gw, "bytes_sent",
                                     (double)atomic_load(&gateway->bytes_sent));
+            gateway_stats_snapshot_t st;
+            if (gateway->stats_probe &&
+                gateway->stats_probe(gateway->probe_data, &st) == 0) {
+                cJSON_AddNumberToObject(gw, "avg_time_ms", st.avg_time_ms);
+                cJSON_AddNumberToObject(gw, "min_time_ms", (double)st.min_time_ms);
+                cJSON_AddNumberToObject(gw, "max_time_ms", (double)st.max_time_ms);
+                cJSON_AddNumberToObject(gw, "current_concurrent", (double)st.current_concurrent);
+                cJSON_AddNumberToObject(gw, "peak_concurrent", (double)st.peak_concurrent);
+            }
             cJSON_AddItemToObject(payload, "gateway", gw);
         }
         body = cJSON_PrintUnformatted(payload);
