@@ -66,25 +66,6 @@ static int gw_hall_cand_cmp(const void *a, const void *b)
     return strcmp(ca->name, cb->name);
 }
 
-static void gw_hall_walk_collect(const char *dir, const char *n, gw_hall_cand_t *cands,
-                                 size_t *count, size_t cap)
-{
-    hall_evt_parts_t parts;
-    if (hall_evt_parse(n, &parts) != 0)
-        return;
-    if (parts.ts_utc_len >= HALL_EVT_TS_LEN)
-        return;
-    unsigned long seq = hall_evt_seq(n);
-    if (seq == 0 || *count >= cap)
-        return;
-    gw_hall_cand_t *c = &cands[*count];
-    AIRY_MEMCPY(c->ts_utc, parts.ts_utc, parts.ts_utc_len);
-    c->ts_utc[parts.ts_utc_len] = '\0';
-    AIRY_STRNCPY_TERM(c->name, n, sizeof(c->name));
-    snprintf(c->path, sizeof(c->path), "%s/%s", dir, n);
-    (*count)++;
-}
-
 void gw_hall_dir_walk(const char *dir, gw_hall_walk_cb cb, void *ud)
 {
     DIR *d = opendir(dir);
@@ -101,13 +82,63 @@ void gw_hall_dir_walk(const char *dir, gw_hall_walk_cb cb, void *ud)
     closedir(d);
 }
 
-/* Recursively scan hall root (tenant/task/category/events.json layout). */
+/* 分页收集：每条待推送事件都按游标在遍历阶段过滤后再进页，旧事件不会
+ * 占满候选导致游标停滞；页内保留游标之后最小的 PAGE 条，缓存到下一次
+ * next 调用，避免逐个事件重复全树扫描。 */
+#define GW_HALL_WATCH_PAGE 4096
 
 typedef struct {
-    gw_hall_cand_t *cands;
+    gw_hall_cand_t *page;
     size_t *count;
     size_t cap;
+    const char *last_ts;
+    const char *last_name;
 } gw_hall_watch_ctx_t;
+
+static void heap_sift(gw_hall_cand_t *h, size_t n, size_t i)
+{
+    for (;;) {
+        size_t l = i * 2 + 1, r = l + 1, m = i;
+        if (l < n && gw_hall_cand_cmp(&h[l], &h[m]) > 0)
+            m = l;
+        if (r < n && gw_hall_cand_cmp(&h[r], &h[m]) > 0)
+            m = r;
+        if (m == i)
+            return;
+        gw_hall_cand_t tmp = h[i];
+        h[i] = h[m];
+        h[m] = tmp;
+        i = m;
+    }
+}
+
+static void watch_take(const char *dir, const char *n, gw_hall_watch_ctx_t *x)
+{
+    hall_evt_parts_t parts;
+    if (hall_evt_parse(n, &parts) != 0 || parts.ts_utc_len >= HALL_EVT_TS_LEN)
+        return;
+    if (hall_evt_seq(n) == 0)
+        return;
+    gw_hall_cand_t c;
+    AIRY_MEMCPY(c.ts_utc, parts.ts_utc, parts.ts_utc_len);
+    c.ts_utc[parts.ts_utc_len] = '\0';
+    AIRY_STRNCPY_TERM(c.name, n, sizeof(c.name));
+    int gt = strcmp(c.ts_utc, x->last_ts);
+    if (gt < 0 || (gt == 0 && strcmp(c.name, x->last_name) <= 0))
+        return;
+    snprintf(c.path, sizeof(c.path), "%s/%s", dir, n);
+    if (*x->count < x->cap) {
+        x->page[(*x->count)++] = c;
+        if (*x->count == x->cap)
+            for (size_t i = x->cap / 2; i > 0; i--)
+                heap_sift(x->page, x->cap, i - 1);
+        return;
+    }
+    if (gw_hall_cand_cmp(&c, &x->page[0]) < 0) {
+        x->page[0] = c;
+        heap_sift(x->page, x->cap, 0);
+    }
+}
 
 static void gw_hall_watch_visit(const char *dir, const char *name, const char *sub, void *ud)
 {
@@ -115,14 +146,8 @@ static void gw_hall_watch_visit(const char *dir, const char *name, const char *s
     struct stat st;
     if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode))
         gw_hall_dir_walk(sub, gw_hall_watch_visit, ud);
-    else
-        gw_hall_walk_collect(dir, name, x->cands, x->count, x->cap);
-}
-
-static void gw_hall_watch_walk(const char *dir, gw_hall_cand_t *cands, size_t *count, size_t cap)
-{
-    gw_hall_watch_ctx_t x = { cands, count, cap };
-    gw_hall_dir_walk(dir, gw_hall_watch_visit, &x);
+    else if (x)
+        watch_take(dir, name, x);
 }
 
 void gw_hall_watch_init(gw_hall_watch_t *w)
@@ -134,49 +159,70 @@ void gw_hall_watch_init(gw_hall_watch_t *w)
     w->initialized = 1;
 }
 
+void gw_hall_wfree(gw_hall_watch_t *w)
+{
+    if (!w)
+        return;
+    if (w->pending)
+        AIRY_FREE(w->pending);
+    w->pending = NULL;
+    w->pending_count = 0;
+    w->pending_pos = 0;
+}
+
+static int watch_page(gw_hall_watch_t *w)
+{
+    gw_hall_cand_t *page =
+        (gw_hall_cand_t *)AIRY_CALLOC(GW_HALL_WATCH_PAGE, sizeof(gw_hall_cand_t));
+    if (!page)
+        return -1;
+    size_t count = 0;
+    gw_hall_watch_ctx_t x = { page, &count, GW_HALL_WATCH_PAGE, w->last_ts, w->last_name };
+    gw_hall_dir_walk(w->root, gw_hall_watch_visit, &x);
+    if (count == 0) {
+        AIRY_FREE(page);
+        return 0;
+    }
+    qsort(page, count, sizeof(page[0]), gw_hall_cand_cmp);
+    w->pending = page;
+    w->pending_count = count;
+    w->pending_pos = 0;
+    return 1;
+}
+
 int gw_hall_watch_next(gw_hall_watch_t *w, char *out, size_t out_sz)
 {
     if (!w || !out || out_sz == 0)
         return -1;
     if (!w->initialized)
         gw_hall_watch_init(w);
-
-    /* cands 在堆上分配：每个条目约 1KB，4096 条约 4MB，不能放线程栈。 */
-    const size_t cand_cap = 4096;
-    gw_hall_cand_t *cands = (gw_hall_cand_t *)AIRY_CALLOC(cand_cap, sizeof(gw_hall_cand_t));
-    if (!cands)
-        return -1;
-    size_t count = 0;
-    gw_hall_watch_walk(w->root, cands, &count, cand_cap);
-    if (count == 0) {
-        AIRY_FREE(cands);
-        return 0;
+    if (!w->pending) {
+        int pg = watch_page(w);
+        if (pg <= 0)
+            return pg;
     }
-
-    qsort(cands, count, sizeof(cands[0]), gw_hall_cand_cmp);
-
-    int result = 0;
-    for (size_t i = 0; i < count; i++) {
-        int gt_ts = strcmp(cands[i].ts_utc, w->last_ts);
-        if (gt_ts < 0 || (gt_ts == 0 && strcmp(cands[i].name, w->last_name) <= 0))
-            continue;
+    gw_hall_cand_t *page = (gw_hall_cand_t *)w->pending;
+    while (w->pending_pos < w->pending_count) {
+        const gw_hall_cand_t *c = &page[w->pending_pos++];
+        AIRY_STRNCPY_TERM(w->last_ts, c->ts_utc, sizeof(w->last_ts));
+        AIRY_STRNCPY_TERM(w->last_name, c->name, sizeof(w->last_name));
         /* 推送形态与 hall.stream/replay 的 events 条目一致（SSoT）：
          * 展平规则由 hall_event.h 的读侧原语单点定义，订阅方用同一
          * 解码器消费两路数据。 */
-        char *flat = hall_evt_flat_file(cands[i].path);
+        char *flat = hall_evt_flat_file(c->path);
         if (!flat)
             continue;
         size_t fl = strlen(flat);
-        if (fl + 1 <= out_sz) {
-            AIRY_MEMCPY(out, flat, fl + 1);
+        if (fl + 1 > out_sz) {
             AIRY_FREE(flat);
-            AIRY_STRNCPY_TERM(w->last_ts, cands[i].ts_utc, sizeof(w->last_ts));
-            AIRY_STRNCPY_TERM(w->last_name, cands[i].name, sizeof(w->last_name));
-            result = 1;
-            break;
+            continue;
         }
+        AIRY_MEMCPY(out, flat, fl + 1);
         AIRY_FREE(flat);
+        if (w->pending_pos >= w->pending_count)
+            gw_hall_wfree(w);
+        return 1;
     }
-    AIRY_FREE(cands);
-    return result;
+    gw_hall_wfree(w);
+    return 0;
 }

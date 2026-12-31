@@ -92,6 +92,9 @@ typedef struct {
     char root[1024];        /* hall root (airy_data_dir()/agentrt/hall) */
     char last_ts[24];       /* last pushed ts_utc (fixed width, lexical) */
     char last_name[256];    /* last pushed file name (same-ms tiebreak) */
+    void *pending;          /* sorted page of candidates after the cursor */
+    size_t pending_count;
+    size_t pending_pos;
     int initialized;
 } gw_hall_watch_t;
 
@@ -99,6 +102,11 @@ typedef struct {
  * @brief Initialize a hall watch cursor (resolves the hall root).
  */
 void gw_hall_watch_init(gw_hall_watch_t *w);
+
+/**
+ * @brief Release a cached candidate page held by a watch cursor.
+ */
+void gw_hall_wfree(gw_hall_watch_t *w);
 
 /**
  * @brief Fetch the next unseen event in (ts_utc, file name) order.

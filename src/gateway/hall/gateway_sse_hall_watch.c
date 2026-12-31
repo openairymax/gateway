@@ -58,6 +58,7 @@ static ssize_t gw_hall_watch_reader(void *cls, uint64_t pos, char *buf, size_t m
 static void gw_hall_watch_free(void *cls)
 {
     gw_hall_watch_ctx_t *w = (gw_hall_watch_ctx_t *)cls;
+    gw_hall_wfree(&w->watch);
     AIRY_FREE(w);
 }
 
