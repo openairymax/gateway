@@ -94,10 +94,23 @@ add_library(gateway STATIC ${GATEWAY_SOURCES})
 
 # 版本 SSoT：GATEWAY_VERSION 从 agentrt 根 VERSION 文件注入（支持 0.1.5a
 # 后缀），header 内 #define 仅作缺省回退（未走 CMake 的独立编译）。
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" GATEWAY_VERSION_RAW LIMIT_COUNT 1)
-string(STRIP "${GATEWAY_VERSION_RAW}" GATEWAY_VERSION_RAW)
-if(GATEWAY_VERSION_RAW)
-    target_compile_definitions(gateway PRIVATE GATEWAY_VERSION="${GATEWAY_VERSION_RAW}")
+# 伞仓布局为 ../VERSION，CI 独立检出的物化布局为 ../agent-workload/VERSION。
+set(GATEWAY_VERSION_FILE "")
+foreach(_gw_ver_cand
+        "${AIRY_VERSION_FILE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../agent-workload/VERSION")
+    if("${GATEWAY_VERSION_FILE}" STREQUAL "" AND NOT "${_gw_ver_cand}" STREQUAL ""
+       AND EXISTS "${_gw_ver_cand}")
+        set(GATEWAY_VERSION_FILE "${_gw_ver_cand}")
+    endif()
+endforeach()
+if(NOT "${GATEWAY_VERSION_FILE}" STREQUAL "")
+    file(STRINGS "${GATEWAY_VERSION_FILE}" GATEWAY_VERSION_RAW LIMIT_COUNT 1)
+    string(STRIP "${GATEWAY_VERSION_RAW}" GATEWAY_VERSION_RAW)
+    if(GATEWAY_VERSION_RAW)
+        target_compile_definitions(gateway PRIVATE GATEWAY_VERSION="${GATEWAY_VERSION_RAW}")
+    endif()
 endif()
 
 # jsonrpc.c / syscall_router.c 等源文件使用 AIRY_HAS_CJSON 守卫
