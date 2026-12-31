@@ -125,58 +125,91 @@ static socklen_t probe_socklen(struct sockaddr_storage *ss)
  * 安全，MHD 侧至多一次空连接终止，无害。
  * gateway_d 不在 Windows 构建（无 libmicrohttpd），保留分支仅为
  * 编译单元完整。 */
-static airy_err_t probe_listen(const char *host, uint16_t port)
+static void probe_target(const char *host, uint16_t port,
+                         struct sockaddr_storage *ss, socklen_t *slen)
 {
-#ifdef _WIN32
-    (void)host;
-    (void)port;
-    return AIRY_SUCCESS;
-#else
-    struct sockaddr_storage ss;
-    __builtin_memset(&ss, 0, sizeof(ss));
-
-    /* 缺省探测目标：127.0.0.1（host 为空/通配/未识别时的安全值）。 */
-    struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+    __builtin_memset(ss, 0, sizeof(*ss));
+    struct sockaddr_in *sin = (struct sockaddr_in *)ss;
     sin->sin_family = AF_INET;
     sin->sin_port = htons(port);
     sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
     if (host && host[0]) {
-        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)ss;
         if (inet_pton(AF_INET, host, &sin->sin_addr) == 1) {
             sin->sin_family = AF_INET;
+            sin->sin_port = htons(port);
         } else if (inet_pton(AF_INET6, host, &sin6->sin6_addr) == 1) {
             sin6->sin6_family = AF_INET6;
             sin6->sin6_port = htons(port);
         }
-        /* 非 IP 字面量：start 侧已显性 fail，此处保持回环缺省。 */
     }
+#ifdef _WIN32
+    *slen = (ss->ss_family == AF_INET6) ? (socklen_t)sizeof(struct sockaddr_in6)
+                                        : (socklen_t)sizeof(struct sockaddr_in);
+#else
+    *slen = probe_socklen(ss);
+#endif
+}
 
-    socklen_t slen = probe_socklen(&ss);
+static airy_err_t probe_connect_once(const struct sockaddr_storage *ss, socklen_t slen,
+                                     int *last_errno)
+{
+#ifdef _WIN32
+    SOCKET fd = socket(ss->ss_family, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) {
+        *last_errno = WSAGetLastError();
+        return AIRY_EBUSY;
+    }
+    int rc = connect(fd, (const struct sockaddr *)ss, (int)slen);
+    if (rc == 0) {
+        closesocket(fd);
+        return AIRY_SUCCESS;
+    }
+    *last_errno = WSAGetLastError();
+    closesocket(fd);
+    return AIRY_EBUSY;
+#else
+    int fd = socket(ss->ss_family, SOCK_STREAM, 0);
+    if (fd < 0) {
+        *last_errno = errno;
+        return AIRY_EBUSY;
+    }
+    if (connect(fd, (const struct sockaddr *)ss, slen) == 0) {
+        close(fd);
+        return AIRY_SUCCESS;
+    }
+    *last_errno = errno;
+    close(fd);
+    return AIRY_EBUSY;
+#endif
+}
+
+static airy_err_t probe_listen(const char *host, uint16_t port)
+{
+    struct sockaddr_storage ss;
+    socklen_t slen = 0;
     int last_errno = 0;
     airy_err_t err = AIRY_EBUSY;
+    probe_target(host, port, &ss, &slen);
+#ifdef _WIN32
+    WSADATA wsa;
+    int wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
     for (int attempt = 0; attempt < 3; ++attempt) {
-        /* 每轮新 socket：失败的连接态不可复用（Darwin 上二次 connect
-         * 返回 EINVAL，掩盖真实 errno）。 */
-        int fd = socket(ss.ss_family, SOCK_STREAM, 0);
-        if (fd < 0) {
-            last_errno = errno;
+        err = probe_connect_once(&ss, slen, &last_errno);
+        if (err == AIRY_SUCCESS)
             break;
-        }
-        if (connect(fd, (struct sockaddr *)&ss, slen) == 0) {
-            close(fd);
-            err = AIRY_SUCCESS;
-            break;
-        }
-        last_errno = errno;
-        close(fd);
-        airy_sleep_ms(100);
+        if (attempt != 2)
+            airy_sleep_ms(100);
     }
+#ifdef _WIN32
+    if (wsa_ok)
+        WSACleanup();
+#endif
     if (err != AIRY_SUCCESS)
         AIRY_LOG_WARN("probe_listen: connect %s:%u failed after 3 attempts (errno=%d)",
                       (host && host[0]) ? host : "127.0.0.1", (unsigned)port, last_errno);
     return err;
-#endif
 }
 
 /* 0.1.6h：连接空闲超时默认 300s（原 30s），为长时 SSE 会话兜底。
