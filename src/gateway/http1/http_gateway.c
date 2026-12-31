@@ -151,7 +151,7 @@ static void probe_target(const char *host, uint16_t port,
 #endif
 }
 
-static airy_err_t probe_connect_once(const struct sockaddr_storage *ss, socklen_t slen,
+static airy_err_t probe_conn_once(const struct sockaddr_storage *ss, socklen_t slen,
                                      int *last_errno)
 {
 #ifdef _WIN32
@@ -196,7 +196,7 @@ static airy_err_t probe_listen(const char *host, uint16_t port)
     int wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
 #endif
     for (int attempt = 0; attempt < 3; ++attempt) {
-        err = probe_connect_once(&ss, slen, &last_errno);
+        err = probe_conn_once(&ss, slen, &last_errno);
         if (err == AIRY_SUCCESS)
             break;
         if (attempt != 2)
