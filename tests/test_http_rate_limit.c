@@ -102,6 +102,32 @@ static int send_request(unsigned short port, const char *head, const char *body,
     return used;
 }
 
+static int check_limited(const char *r)
+{
+    static const char *const want[] = {
+        "HTTP/1.1 429",
+        "X-RateLimit-Limit: 2\r\n",
+        "X-RateLimit-Remaining: 0\r\n",
+        "X-RateLimit-Reset: ",
+        "Retry-After: ",
+        "\"code\":-32000",
+        "Rate limit exceeded",
+    };
+
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        if (strstr(r, want[i]) == NULL)
+            return -1;
+    }
+    return 0;
+}
+
+static int health_req(unsigned short port, char *response)
+{
+    static const char req[] =
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    return send_request(port, req, NULL, 0, response, 8192);
+}
+
 static int run_sequence(unsigned short port)
 {
     char *response = malloc(8192);
@@ -113,34 +139,20 @@ static int run_sequence(unsigned short port)
     }
     memset(body, 'x', 1048576);
 
-    int rc = 0;
-    char head[256];
-    snprintf(head, sizeof(head),
-             "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-             "Content-Type: application/json\r\nContent-Length: 1048576\r\n"
-             "Connection: close\r\n\r\n");
+    static const char head[] =
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        "Content-Type: application/json\r\nContent-Length: 1048576\r\n"
+        "Connection: close\r\n\r\n";
     int used = send_request(port, head, body, 1048576, response, 8192);
-    if (used <= 0 || strstr(response, "HTTP/1.1 ") == NULL ||
-        strstr(response, "HTTP/1.1 429") != NULL)
-        rc = -1;
-
-    const char *get_health =
-        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    int rc = (used > 0 && strstr(response, "HTTP/1.1 ") &&
+              !strstr(response, "HTTP/1.1 429")) ? 0 : -1;
     if (rc == 0) {
-        used = send_request(port, get_health, NULL, 0, response, 8192);
-        if (used <= 0 || strstr(response, "HTTP/1.1 200") == NULL)
-            rc = -1;
+        used = health_req(port, response);
+        rc = (used > 0 && strstr(response, "HTTP/1.1 200")) ? 0 : -1;
     }
     if (rc == 0) {
-        used = send_request(port, get_health, NULL, 0, response, 8192);
-        if (used <= 0 || strstr(response, "HTTP/1.1 429") == NULL ||
-            strstr(response, "X-RateLimit-Limit: 2\r\n") == NULL ||
-            strstr(response, "X-RateLimit-Remaining: 0\r\n") == NULL ||
-            strstr(response, "X-RateLimit-Reset: ") == NULL ||
-            strstr(response, "Retry-After: ") == NULL ||
-            strstr(response, "\"code\":-32000") == NULL ||
-            strstr(response, "Rate limit exceeded") == NULL)
-            rc = -1;
+        used = health_req(port, response);
+        rc = (used > 0 && check_limited(response) == 0) ? 0 : -1;
     }
     if (rc != 0)
         fprintf(stderr, "unexpected response: %.*s\n", used > 600 ? 600 : used, response);
