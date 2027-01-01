@@ -84,7 +84,7 @@ rpc_result_t gw_jsonrpc_batch(gateway_protocol_handler_t handler, const char *re
             continue;
         }
         bool notify = gw_batch_notify(item);
-        rpc_result_t one = gw_handle_single(handler, item_str, strlen(item_str),
+        rpc_result_t one = gw_handle_one(handler, item_str, strlen(item_str),
                                             AIRY_PROTOCOL_JSON_RPC, custom_handler, handler_data);
         AIRY_FREE(item_str);
         if (notify) {

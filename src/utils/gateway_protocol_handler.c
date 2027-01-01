@@ -217,7 +217,7 @@ static rpc_result_t gw_wrap(airy_protocol_type_t detected, char *response_str)
     return (rpc_result_t){wrapped, 0, NULL};
 }
 
-rpc_result_t gw_handle_single(gateway_protocol_handler_t handler, const char *request_data,
+rpc_result_t gw_handle_one(gateway_protocol_handler_t handler, const char *request_data,
                               size_t request_size, airy_protocol_type_t detected,
                               int (*custom_handler)(const char *, char **, void *),
                               void *handler_data)
@@ -316,7 +316,7 @@ rpc_result_t gateway_protocol_handle_request(gateway_protocol_handler_t handler,
                                 handler->config.max_batch_size, custom_handler, handler_data);
     }
 
-    return gw_handle_single(handler, request_data, request_size, detected, custom_handler,
+    return gw_handle_one(handler, request_data, request_size, detected, custom_handler,
                             handler_data);
 }
 
