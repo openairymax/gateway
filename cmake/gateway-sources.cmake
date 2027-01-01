@@ -74,6 +74,7 @@ set(GATEWAY_COMMON_SOURCES
     # gateway_protocol_handler 按功能域拆分：主处理/协议转换（2026-08-27）；
     # 协议检测 0.1.19 单元六十并入 protocols 机制核 proto_detect_body。
     ${GATEWAY_SRC_BASE}/src/utils/gateway_protocol_handler.c
+    ${GATEWAY_SRC_BASE}/src/utils/gateway_protocol_batch.c
     ${GATEWAY_SRC_BASE}/src/utils/gateway_protocol_convert.c
 )
 

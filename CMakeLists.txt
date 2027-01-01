@@ -318,6 +318,13 @@ if(BUILD_TESTS AND NOT WIN32)
     target_link_libraries(test_rpc_handler gateway)
     add_test(NAME rpc_handler_test COMMAND test_rpc_handler)
 
+    add_executable(test_protocol_handler tests/test_gateway_protocol_handler.c)
+    target_compile_definitions(test_protocol_handler PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_protocol_handler PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/utils)
+    target_link_libraries(test_protocol_handler gateway)
+    add_test(NAME protocol_handler_batch_test COMMAND test_protocol_handler)
+
     # 网关入口鉴权测试：
     # deny 行为测试先行（必红），随后 gateway_auth.c 落地转绿
     add_executable(test_gateway_auth tests/test_gateway_auth.c)

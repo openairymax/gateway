@@ -81,6 +81,12 @@ static rpc_result_t gw_fail(gateway_protocol_handler_t handler, int code, const 
     return result;
 }
 
+void gw_note_error(gateway_protocol_handler_t handler)
+{
+    if (handler)
+        handler->conversion_errors++;
+}
+
 static airy_protocol_type_t gw_named(const char *name)
 {
     if (!name)
@@ -128,16 +134,27 @@ static int gw_rpc_parts(const char *request_data, size_t request_size, char **me
     cJSON *doc = cJSON_ParseWithLength(request_data, request_size);
     if (!doc)
         return -32700;
-
-    cJSON *method_item = cJSON_GetObjectItem(doc, "method");
-    *method = AIRY_STRDUP(cJSON_IsString(method_item) ? method_item->valuestring : "unknown");
+    if (!cJSON_IsObject(doc)) {
+        cJSON_Delete(doc);
+        return -32600;
+    }
 
     cJSON *id_item = cJSON_GetObjectItem(doc, "id");
     *id = id_item ? cJSON_PrintUnformatted(id_item) : AIRY_STRDUP("null");
 
-    char *params_str = cJSON_PrintUnformatted(cJSON_GetObjectItem(doc, "params"));
-    *params = cJSON_Parse(params_str);
-    AIRY_FREE(params_str);
+    cJSON *method_item = cJSON_GetObjectItem(doc, "method");
+    if (!cJSON_IsString(method_item) || !method_item->valuestring || !method_item->valuestring[0]) {
+        cJSON_Delete(doc);
+        return -32600;
+    }
+    *method = AIRY_STRDUP(method_item->valuestring);
+
+    cJSON *params_item = cJSON_GetObjectItem(doc, "params");
+    if (params_item) {
+        char *params_str = cJSON_PrintUnformatted(params_item);
+        *params = params_str ? cJSON_Parse(params_str) : NULL;
+        AIRY_FREE(params_str);
+    }
     cJSON_Delete(doc);
     return 0;
 }
@@ -147,6 +164,8 @@ static const char *gw_msg(int code)
     switch (code) {
     case -32700:
         return "Parse error: invalid JSON-RPC";
+    case -32600:
+        return "Invalid Request";
     case -32604:
         return "MCP protocol not enabled";
     case -32605:
@@ -198,35 +217,11 @@ static rpc_result_t gw_wrap(airy_protocol_type_t detected, char *response_str)
     return (rpc_result_t){wrapped, 0, NULL};
 }
 
-rpc_result_t gateway_protocol_handle_request(gateway_protocol_handler_t handler,
-                                             const char *request_data, size_t request_size,
-                                             airy_protocol_type_t protocol_type,
-                                             int (*custom_handler)(const char *, char **, void *),
-                                             void *handler_data)
+rpc_result_t gw_handle_single(gateway_protocol_handler_t handler, const char *request_data,
+                              size_t request_size, airy_protocol_type_t detected,
+                              int (*custom_handler)(const char *, char **, void *),
+                              void *handler_data)
 {
-
-    if (!handler) {
-        return create_error_result(-32600, "Invalid handler", "null");
-    }
-
-    handler->total_requests++;
-
-    if (!request_data || request_size == 0) {
-        handler->conversion_errors++;
-        return create_error_result(-32602, "Empty request", "null");
-    }
-
-    if (request_size > handler->config.max_request_size) {
-        handler->conversion_errors++;
-        char err_msg[128];
-        snprintf(err_msg, sizeof(err_msg), "Request too large: %zu > %u", request_size,
-                 handler->config.max_request_size);
-        return create_error_result(-32603, err_msg, "null");
-    }
-
-    airy_protocol_type_t detected =
-        gw_classify(handler, request_data, request_size, protocol_type);
-
     char *method = NULL;
     char *id_str = NULL;
     cJSON *converted_params = NULL;
@@ -278,6 +273,53 @@ rpc_result_t gateway_protocol_handle_request(gateway_protocol_handler_t handler,
     return final_result;
 }
 
+static bool gw_batch_prefix(const char *request_data, size_t request_size)
+{
+    size_t i = 0;
+    while (i < request_size && (request_data[i] == ' ' || request_data[i] == '\t' ||
+                                request_data[i] == '\r' || request_data[i] == '\n'))
+        i++;
+    return i < request_size && request_data[i] == '[';
+}
+
+rpc_result_t gateway_protocol_handle_request(gateway_protocol_handler_t handler,
+                                             const char *request_data, size_t request_size,
+                                             airy_protocol_type_t protocol_type,
+                                             int (*custom_handler)(const char *, char **, void *),
+                                             void *handler_data)
+{
+
+    if (!handler) {
+        return create_error_result(-32600, "Invalid handler", "null");
+    }
+
+    handler->total_requests++;
+
+    if (!request_data || request_size == 0) {
+        handler->conversion_errors++;
+        return create_error_result(-32602, "Empty request", "null");
+    }
+
+    if (request_size > handler->config.max_request_size) {
+        handler->conversion_errors++;
+        char err_msg[128];
+        snprintf(err_msg, sizeof(err_msg), "Request too large: %zu > %u", request_size,
+                 handler->config.max_request_size);
+        return create_error_result(-32603, err_msg, "null");
+    }
+
+    airy_protocol_type_t detected =
+        gw_classify(handler, request_data, request_size, protocol_type);
+
+    if (detected == AIRY_PROTOCOL_JSON_RPC && gw_batch_prefix(request_data, request_size)) {
+        return gw_jsonrpc_batch(handler, request_data, request_size,
+                                handler->config.max_batch_size, custom_handler, handler_data);
+    }
+
+    return gw_handle_single(handler, request_data, request_size, detected, custom_handler,
+                            handler_data);
+}
+
 int gateway_protocol_handler_get_stats(gateway_protocol_handler_t handler, char **stats_json)
 {
 
@@ -304,6 +346,7 @@ int gateway_protocol_handler_get_stats(gateway_protocol_handler_t handler, char 
     cJSON_AddBoolToObject(stats, "mcp_enabled", handler->config.enable_mcp_protocol);
     cJSON_AddBoolToObject(stats, "a2a_enabled", handler->config.enable_a2a_protocol);
     cJSON_AddBoolToObject(stats, "llm_enabled", handler->config.enable_llm_protocol);
+    cJSON_AddNumberToObject(stats, "max_batch_size", handler->config.max_batch_size);
     cJSON_AddBoolToObject(stats, "auto_detection", handler->config.enable_protocol_detection);
 
     *stats_json = cJSON_PrintUnformatted(stats);
@@ -321,6 +364,7 @@ void gateway_protocol_handler_get_default_config(gateway_protocol_config_t *conf
     config->enable_llm_protocol = true;
     config->default_protocol = "jsonrpc";
     config->max_request_size = 65536;
+    config->max_batch_size = 50;
     config->enable_protocol_detection = true;
 }
 
@@ -360,6 +404,10 @@ int gateway_protocol_handler_load_config_from_json(gateway_protocol_config_t *co
     item = cJSON_GetObjectItem(root, "max_request_size");
     if (cJSON_IsNumber(item))
         config->max_request_size = (uint32_t)item->valuedouble;
+
+    item = cJSON_GetObjectItem(root, "max_batch_size");
+    if (cJSON_IsNumber(item) && item->valuedouble > 0)
+        config->max_batch_size = (uint32_t)item->valuedouble;
 
     item = cJSON_GetObjectItem(root, "enable_protocol_detection");
     if (cJSON_IsBool(item))

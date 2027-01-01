@@ -46,6 +46,16 @@ cJSON *gw_a2a_to_rpc(const char *request_data, size_t request_size,
 char *gw_proto_resp(airy_protocol_type_t type, const cJSON *result);
 char *gw_req_text(const char *method, const char *id, cJSON *params);
 
+rpc_result_t gw_handle_single(gateway_protocol_handler_t handler, const char *request_data,
+                              size_t request_size, airy_protocol_type_t detected,
+                              int (*custom_handler)(const char *, char **, void *),
+                              void *handler_data);
+rpc_result_t gw_jsonrpc_batch(gateway_protocol_handler_t handler, const char *request_data,
+                              size_t request_size, uint32_t max_batch_size,
+                              int (*custom_handler)(const char *, char **, void *),
+                              void *handler_data);
+void gw_note_error(gateway_protocol_handler_t handler);
+
 #ifdef __cplusplus
 }
 #endif

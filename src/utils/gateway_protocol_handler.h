@@ -42,6 +42,7 @@ typedef struct {
     bool enable_llm_protocol;
     const char *default_protocol;
     uint32_t max_request_size;
+    uint32_t max_batch_size;
     bool enable_protocol_detection;
 } gateway_protocol_config_t;
 
