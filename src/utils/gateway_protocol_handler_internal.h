@@ -50,7 +50,7 @@ rpc_result_t gw_handle_one(gateway_protocol_handler_t handler, const char *reque
                               size_t request_size, airy_protocol_type_t detected,
                               int (*custom_handler)(const char *, char **, void *),
                               void *handler_data);
-rpc_result_t gw_jsonrpc_batch(gateway_protocol_handler_t handler, const char *request_data,
+rpc_result_t gw_rpc_batch(gateway_protocol_handler_t handler, const char *request_data,
                               size_t request_size, uint32_t max_batch_size,
                               int (*custom_handler)(const char *, char **, void *),
                               void *handler_data);

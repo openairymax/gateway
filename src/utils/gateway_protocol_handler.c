@@ -312,7 +312,7 @@ rpc_result_t gateway_protocol_handle_request(gateway_protocol_handler_t handler,
         gw_classify(handler, request_data, request_size, protocol_type);
 
     if (detected == AIRY_PROTOCOL_JSON_RPC && gw_batch_prefix(request_data, request_size)) {
-        return gw_jsonrpc_batch(handler, request_data, request_size,
+        return gw_rpc_batch(handler, request_data, request_size,
                                 handler->config.max_batch_size, custom_handler, handler_data);
     }
 
