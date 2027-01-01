@@ -295,7 +295,7 @@ static void fill_decision(client_state_t *client, const gateway_rate_limit_confi
     if (!out)
         return;
 
-    memset(out, 0, sizeof(*out));
+    AIRY_MEMSET(out, 0, sizeof(*out));
     uint64_t now_s = (uint64_t)time(NULL);
     if (allowed) {
         out->limit = config->burst_size ? config->burst_size : config->requests_per_second;
@@ -476,7 +476,7 @@ bool gw_rate_check(gateway_rate_limiter_t *limiter, const char *client_key,
                                 gateway_rate_limit_decision_t *decision)
 {
     if (decision)
-        memset(decision, 0, sizeof(*decision));
+        AIRY_MEMSET(decision, 0, sizeof(*decision));
     if (!is_rate_limiter_valid(limiter, client_key))
         return true;
 
