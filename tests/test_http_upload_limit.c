@@ -120,10 +120,12 @@ static int run_once(unsigned short port)
     }
     response[used] = '\0';
     close(fd);
-    return (strstr(response, " 413 ") != NULL && count_substr(response, "HTTP/1.") == 1 &&
-            count_substr(response, "Request too large") == 1)
-               ? 0
-               : -1;
+    int ok = strstr(response, "HTTP/1.1 413") != NULL &&
+             count_substr(response, "HTTP/1.") == 1 &&
+             count_substr(response, "Request too large") == 1;
+    if (!ok)
+        fprintf(stderr, "response(%zu): %.*s\n", used, (int)(used > 600 ? 600 : used), response);
+    return ok ? 0 : -1;
 }
 
 int main(void)
