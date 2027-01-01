@@ -287,33 +287,71 @@ static inline void consume_token(client_state_t *client)
 }
 
 /**
+  * @brief Fill response metadata for the current decision
+  */
+static void fill_decision(client_state_t *client, const gateway_rate_limit_config_t *config,
+                          uint64_t now_ns, bool allowed, gateway_rate_limit_decision_t *out)
+{
+    if (!out)
+        return;
+
+    memset(out, 0, sizeof(*out));
+    uint64_t now_s = (uint64_t)time(NULL);
+    if (allowed) {
+        out->limit = config->burst_size ? config->burst_size : config->requests_per_second;
+        out->remaining = (uint32_t)client->tokens;
+        out->retry_after = 1;
+        out->reset_epoch = now_s + 1;
+        return;
+    }
+
+    uint64_t wait_s = 1;
+    if (config->requests_per_minute > 0 &&
+        client->request_count_minute >= config->requests_per_minute) {
+        out->limit = config->requests_per_minute;
+        uint64_t deadline = client->minute_start_ns + 60000000000ULL;
+        uint64_t left = deadline > now_ns ? deadline - now_ns : 0;
+        wait_s = (left + 999999999ULL) / 1000000000ULL;
+    } else if (config->requests_per_hour > 0 &&
+               client->request_count_hour >= config->requests_per_hour) {
+        out->limit = config->requests_per_hour;
+        uint64_t deadline = client->hour_start_ns + 3600000000000ULL;
+        uint64_t left = deadline > now_ns ? deadline - now_ns : 0;
+        wait_s = (left + 999999999ULL) / 1000000000ULL;
+    } else {
+        out->limit = config->burst_size ? config->burst_size : config->requests_per_second;
+        uint64_t need_ns =
+            config->requests_per_second > 0
+                ? (1000000000ULL - client->token_rem_ns + config->requests_per_second - 1) /
+                      config->requests_per_second
+                : 1000000000ULL;
+        wait_s = (need_ns + 999999999ULL) / 1000000000ULL;
+    }
+
+    if (wait_s == 0)
+        wait_s = 1;
+    out->remaining = 0;
+    out->retry_after = (uint32_t)wait_s;
+    out->reset_epoch = now_s + wait_s;
+}
+
+/**
   * @brief Check the rate limit (core logic)
  */
 static bool check_rate_limit(client_state_t *client, gateway_rate_limiter_t *limiter,
-                             const gateway_rate_limit_config_t *config, uint64_t now_ns)
+                             const gateway_rate_limit_config_t *config, uint64_t now_ns,
+                             gateway_rate_limit_decision_t *decision)
 {
-
     update_tokens(client, config, now_ns);
-
-    if (!check_time_windows(client, config, now_ns)) {
-        if (limiter) {
-            atomic_fetch_add(&limiter->total_rejected, 1);
-        }
-        return false;
-    }
-
-    if (client->tokens > 0) {
+    bool allowed = check_time_windows(client, config, now_ns);
+    if (allowed && client->tokens > 0)
         consume_token(client);
-        if (limiter) {
-            atomic_fetch_add(&limiter->total_allowed, 1);
-        }
-        return true;
-    }
-
-    if (limiter) {
-        atomic_fetch_add(&limiter->total_rejected, 1);
-    }
-    return false;
+    else
+        allowed = false;
+    if (limiter)
+        atomic_fetch_add(allowed ? &limiter->total_allowed : &limiter->total_rejected, 1);
+    fill_decision(client, config, now_ns, allowed, decision);
+    return allowed;
 }
 
 void gateway_rate_limiter_get_default_config(gateway_rate_limit_config_t *config)
@@ -434,12 +472,13 @@ void gateway_rate_limiter_destroy(gateway_rate_limiter_t *limiter)
     AIRY_FREE(limiter);
 }
 
-bool gateway_rate_limiter_allow(gateway_rate_limiter_t *limiter, const char *client_key)
+bool gw_rate_check(gateway_rate_limiter_t *limiter, const char *client_key,
+                                gateway_rate_limit_decision_t *decision)
 {
-
-    if (!is_rate_limiter_valid(limiter, client_key)) {
+    if (decision)
+        memset(decision, 0, sizeof(*decision));
+    if (!is_rate_limiter_valid(limiter, client_key))
         return true;
-    }
 
     uint64_t now_ns = gateway_time_ns();
     time_t now = time(NULL);
@@ -459,8 +498,13 @@ bool gateway_rate_limiter_allow(gateway_rate_limiter_t *limiter, const char *cli
         return true;
     }
 
-    bool allowed = check_rate_limit(client, limiter, &limiter->config, now_ns);
+    bool allowed = check_rate_limit(client, limiter, &limiter->config, now_ns, decision);
 
     airy_mtx_unlock(&limiter->table_lock);
     return allowed;
+}
+
+bool gateway_rate_limiter_allow(gateway_rate_limiter_t *limiter, const char *client_key)
+{
+    return gw_rate_check(limiter, client_key, NULL);
 }

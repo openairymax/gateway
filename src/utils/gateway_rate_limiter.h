@@ -38,6 +38,16 @@ typedef struct {
 typedef struct gateway_rate_limiter gateway_rate_limiter_t;
 
 /**
+  * @brief Per-request rate limit decision metadata
+ */
+typedef struct {
+    uint32_t limit;
+    uint32_t remaining;
+    uint64_t reset_epoch;
+    uint32_t retry_after;
+} gateway_rate_limit_decision_t;
+
+/**
   * @brief Create a rate limiter
  *
   * @param config Configuration parameters
@@ -70,6 +80,20 @@ void gateway_rate_limiter_destroy(gateway_rate_limiter_t *limiter);
  * @since 1.0.0
  */
 bool gateway_rate_limiter_allow(gateway_rate_limiter_t *limiter, const char *client_key);
+
+/**
+  * @brief Check a request and fill response header metadata
+  *
+  * @param limiter Rate limiter instance
+  * @param client_key Client identifier (IP address or API key)
+  * @param decision Optional decision metadata (limit/remaining/reset/retry)
+  * @return true if allowed, false if rejected
+  *
+  * @threadsafe yes
+  * @since 0.1.21
+  */
+bool gw_rate_check(gateway_rate_limiter_t *limiter, const char *client_key,
+                   gateway_rate_limit_decision_t *decision);
 
 /**
   * @brief Get the default configuration

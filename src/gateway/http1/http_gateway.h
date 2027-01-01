@@ -76,6 +76,7 @@ typedef struct http_request_context {
 
     cJSON *json_request;
     uint64_t start_time_ns;
+    bool rejected;
 } http_request_context_t;
 
 /**

@@ -15,6 +15,8 @@
 #include "http_gateway_deps.h"
 #include "compat.h"
 
+#include <stdio.h>
+
 #include "gateway_auth.h"
 
 /* OpenAI tools schema shared with gateway_d (SSoT, one-to-one with tool_d) */
@@ -291,7 +293,36 @@ static const char *gw_client_ip(struct MHD_Connection *connection, char *buf, si
     return buf;
 }
 
-/* 限流门禁：超限直接回 429；0=放行，1=已回包（*ret 为回调返回值） */
+/* 限流拒绝回包：JSON-RPC -32000 与文档约定的限流响应头齐备。 */
+static int gw_rate_deny(http_gateway_t *gateway, struct MHD_Connection *connection,
+                        const gateway_rate_limit_decision_t *decision)
+{
+    const char *body =
+        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Rate limit exceeded\"},"
+        "\"id\":null}";
+    struct MHD_Response *response =
+        MHD_create_response_from_buffer(strlen(body), (void *)body, MHD_RESPMEM_PERSISTENT);
+    if (!response)
+        return MHD_NO;
+
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%u", decision->limit);
+    MHD_add_response_header(response, "X-RateLimit-Limit", buf);
+    snprintf(buf, sizeof(buf), "%u", decision->remaining);
+    MHD_add_response_header(response, "X-RateLimit-Remaining", buf);
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)decision->reset_epoch);
+    MHD_add_response_header(response, "X-RateLimit-Reset", buf);
+    snprintf(buf, sizeof(buf), "%u", decision->retry_after);
+    MHD_add_response_header(response, "Retry-After", buf);
+    MHD_add_response_header(response, "Content-Type", "application/json");
+    gateway_apply_security_headers(response);
+    gateway_apply_cors_headers(gateway, connection, response);
+    int ret = MHD_queue_response(connection, 429, response);
+    MHD_destroy_response(response);
+    return ret;
+}
+
+/* 限流门禁：每个请求仅在首次回调检查一次，超限回 429 与限流头。 */
 static int gw_rate_gate(http_gateway_t *gateway, struct MHD_Connection *connection, int *ret)
 {
     if (!gateway->rate_limiter)
@@ -299,12 +330,11 @@ static int gw_rate_gate(http_gateway_t *gateway, struct MHD_Connection *connecti
 
     char ip_buf[64];
     const char *client_ip = gw_client_ip(connection, ip_buf, sizeof(ip_buf));
-    if (gateway_rate_limiter_allow(gateway->rate_limiter, client_ip))
+    gateway_rate_limit_decision_t decision;
+    if (gw_rate_check(gateway->rate_limiter, client_ip, &decision))
         return 0;
 
-    *ret = gw_deny_json(gateway, connection, 429,
-                        "{\"error\":{\"code\":-32004,\"message\":\"Rate limit exceeded\"}}",
-                        "AgentRT-gateway/1.0");
+    *ret = gw_rate_deny(gateway, connection, &decision);
     return 1;
 }
 
@@ -322,7 +352,7 @@ static int gw_auth_gate(http_gateway_t *gateway, struct MHD_Connection *connecti
     return gateway_enforce_entry_auth(gateway, connection, ret);
 }
 
-/* 首次回调：分配并登记请求上下文；非法路径在 body 累积前拒绝 */
+/* 首次回调：分配并登记请求上下文；鉴权与限流按请求只执行一次 */
 static int gw_ctx_new(http_gateway_t *gateway, struct MHD_Connection *connection, const char *url,
                       const char *method, void **con_cls)
 {
@@ -330,16 +360,22 @@ static int gw_ctx_new(http_gateway_t *gateway, struct MHD_Connection *connection
     if (!context)
         return MHD_NO;
 
-    if (!gateway_is_url_safe(url)) {
-        AIRY_FREE(context);
-        return gw_deny_json(gateway, connection, 400,
-                            "{\"error\":{\"code\":-32002,\"message\":\"Invalid URL path\"}}", NULL);
-    }
-
     context->method = method;
     context->url = url;
     context->start_time_ns = gateway_time_ns();
     *con_cls = context;
+
+    int ret = MHD_YES;
+    if (gw_rate_gate(gateway, connection, &ret) ||
+        gw_auth_gate(gateway, connection, url, method, &ret)) {
+        context->rejected = true;
+        return ret;
+    }
+    if (!gateway_is_url_safe(url)) {
+        context->rejected = true;
+        return gw_deny_json(gateway, connection, 400,
+                            "{\"error\":{\"code\":-32002,\"message\":\"Invalid URL path\"}}", NULL);
+    }
     return MHD_YES;
 }
 
@@ -413,13 +449,14 @@ int handle_http_request(void *cls, struct MHD_Connection *connection, const char
     http_gateway_t *gateway = (http_gateway_t *)cls;
     http_request_context_t *context = (http_request_context_t *)*con_cls;
 
-    int ret = MHD_YES;
-    if (gw_rate_gate(gateway, connection, &ret) ||
-        gw_auth_gate(gateway, connection, url, method, &ret))
-        return ret;
-
     if (!context)
         return gw_ctx_new(gateway, connection, url, method, con_cls);
+
+    if (context->rejected) {
+        if (upload_data_size)
+            *upload_data_size = 0;
+        return MHD_YES;
+    }
 
     if (context->body_len > gateway->max_request_size) {
         if (upload_data_size && *upload_data_size > 0) {
