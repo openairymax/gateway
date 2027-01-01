@@ -348,9 +348,16 @@ static int gw_ctx_new(http_gateway_t *gateway, struct MHD_Connection *connection
 static int gw_body_append(http_gateway_t *gateway, struct MHD_Connection *connection,
                           http_request_context_t *context, const char *data, size_t *len)
 {
+    if (context->body_len > gateway->max_request_size) {
+        *len = 0;
+        return MHD_YES;
+    }
     size_t total = context->body_len + *len;
-    if (total > gateway->max_request_size)
+    if (total > gateway->max_request_size) {
+        context->body_len = total;
+        *len = 0;
         return handle_request_too_large(gateway, connection, context, total);
+    }
 
     if (total > context->body_cap) {
         size_t new_cap = context->body_cap == 0 ? 4096 : context->body_cap;
@@ -413,6 +420,12 @@ int handle_http_request(void *cls, struct MHD_Connection *connection, const char
 
     if (!context)
         return gw_ctx_new(gateway, connection, url, method, con_cls);
+
+    if (context->body_len > gateway->max_request_size) {
+        if (upload_data_size)
+            *upload_data_size = 0;
+        return MHD_YES;
+    }
 
     if (strcmp(method, "POST") == 0 && upload_data && *upload_data_size > 0)
         return gw_body_append(gateway, connection, context, upload_data, upload_data_size);
