@@ -286,15 +286,19 @@ static inline void consume_token(client_state_t *client)
     client->request_count_hour++;
 }
 
-/**
-  * @brief Fill response metadata for the current decision
-  */
+static uint32_t wait_seconds(uint64_t now_ns, uint64_t start_ns, uint64_t span)
+{
+    uint64_t deadline = start_ns + span;
+    uint64_t left = deadline > now_ns ? deadline - now_ns : 0;
+    uint64_t s = (left + 999999999ULL) / 1000000000ULL;
+    return (uint32_t)(s ? s : 1);
+}
+
 static void fill_decision(client_state_t *client, const gateway_rate_limit_config_t *config,
                           uint64_t now_ns, bool allowed, gateway_rate_limit_decision_t *out)
 {
     if (!out)
         return;
-
     AIRY_MEMSET(out, 0, sizeof(*out));
     uint64_t now_s = (uint64_t)time(NULL);
     if (allowed) {
@@ -304,34 +308,26 @@ static void fill_decision(client_state_t *client, const gateway_rate_limit_confi
         out->reset_epoch = now_s + 1;
         return;
     }
-
-    uint64_t wait_s = 1;
+    uint32_t wait_s = 1;
     if (config->requests_per_minute > 0 &&
         client->request_count_minute >= config->requests_per_minute) {
         out->limit = config->requests_per_minute;
-        uint64_t deadline = client->minute_start_ns + 60000000000ULL;
-        uint64_t left = deadline > now_ns ? deadline - now_ns : 0;
-        wait_s = (left + 999999999ULL) / 1000000000ULL;
+        wait_s = wait_seconds(now_ns, client->minute_start_ns, 60000000000ULL);
     } else if (config->requests_per_hour > 0 &&
                client->request_count_hour >= config->requests_per_hour) {
         out->limit = config->requests_per_hour;
-        uint64_t deadline = client->hour_start_ns + 3600000000000ULL;
-        uint64_t left = deadline > now_ns ? deadline - now_ns : 0;
-        wait_s = (left + 999999999ULL) / 1000000000ULL;
+        wait_s = wait_seconds(now_ns, client->hour_start_ns, 3600000000000ULL);
     } else {
-        out->limit = config->burst_size ? config->burst_size : config->requests_per_second;
-        uint64_t need_ns =
-            config->requests_per_second > 0
-                ? (1000000000ULL - client->token_rem_ns + config->requests_per_second - 1) /
-                      config->requests_per_second
-                : 1000000000ULL;
-        wait_s = (need_ns + 999999999ULL) / 1000000000ULL;
+        uint32_t rps = config->requests_per_second;
+        uint64_t need_ns = rps ? (1000000000ULL - client->token_rem_ns + rps - 1) / rps
+                               : 1000000000ULL;
+        wait_s = (uint32_t)((need_ns + 999999999ULL) / 1000000000ULL);
+        if (!wait_s)
+            wait_s = 1;
+        out->limit = config->burst_size ? config->burst_size : rps;
     }
-
-    if (wait_s == 0)
-        wait_s = 1;
     out->remaining = 0;
-    out->retry_after = (uint32_t)wait_s;
+    out->retry_after = wait_s;
     out->reset_epoch = now_s + wait_s;
 }
 
@@ -420,20 +416,14 @@ gateway_rate_limiter_t *gateway_rate_limiter_create(const gateway_rate_limit_con
     } else {
         gateway_rate_limiter_get_default_config(&limiter->config);
     }
-
     const char *env_ts = getenv("AIRY_RATE_LIMIT_TABLE_SIZE");
-    if (env_ts) {
-        unsigned long v = strtoul(env_ts, NULL, 10);
-        limiter->table_size = (v > 0 && v < 100000) ? (size_t)v : 1021;
-    } else {
-        limiter->table_size = 1021;
-    }
+    unsigned long v = env_ts ? strtoul(env_ts, NULL, 10) : 0;
+    limiter->table_size = (v > 0 && v < 100000) ? (size_t)v : 1021;
     limiter->clients_table = AIRY_CALLOC(limiter->table_size, sizeof(client_state_t *));
     if (!limiter->clients_table) {
         AIRY_FREE(limiter);
         return NULL;
     }
-
     atomic_init(&limiter->total_allowed, 0);
     atomic_init(&limiter->total_rejected, 0);
     atomic_init(&limiter->active_clients, 0);
@@ -499,7 +489,6 @@ bool gw_rate_check(gateway_rate_limiter_t *limiter, const char *client_key,
     }
 
     bool allowed = check_rate_limit(client, limiter, &limiter->config, now_ns, decision);
-
     airy_mtx_unlock(&limiter->table_lock);
     return allowed;
 }
