@@ -163,6 +163,11 @@ static bool gateway_is_url_safe(const char *url)
   * 3. 3. Fall back to the default route (handle_not_found)
  */
 static const http_route_t http_routes[] = {{"POST", "/", handle_post_jsonrpc, 0, 1},
+                                           {"POST", "/jsonrpc", handle_post_jsonrpc, 0, 1},
+                                           {"POST", "/mcp", handle_post_jsonrpc, 0, 1},
+                                           {"POST", "/a2a", handle_post_jsonrpc, 0, 1},
+                                           {"POST", "/v1/chat/completions", handle_post_jsonrpc, 0, 1},
+                                           {"POST", "/v1/embeddings", handle_post_jsonrpc, 0, 1},
                                            {"GET", "/v1/models", handle_get_models, 0, 1},
                                            {"POST", GW_SSE_RUN_STREAM_PATH, handle_run_stream_sse, 1, 1},
                                            {"GET", "/api/v1/hall/watch", handle_hall_watch_sse, 0, 1},

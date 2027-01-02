@@ -129,6 +129,11 @@ static void test_v1_models_route(void)
 
     ASSERT_EQ(http_gateway_route_auth_required("GET", "/v1/models"), 1);
     ASSERT_EQ(http_gateway_route_auth_required("GET", "/v1/unknown"), 0);
+    ASSERT_EQ(http_gateway_route_auth_required("POST", "/jsonrpc"), 1);
+    ASSERT_EQ(http_gateway_route_auth_required("POST", "/mcp"), 1);
+    ASSERT_EQ(http_gateway_route_auth_required("POST", "/a2a"), 1);
+    ASSERT_EQ(http_gateway_route_auth_required("POST", "/v1/chat/completions"), 1);
+    ASSERT_EQ(http_gateway_route_auth_required("POST", "/v1/embeddings"), 1);
 
     TEST_PASS();
 }
