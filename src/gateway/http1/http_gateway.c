@@ -14,6 +14,7 @@
 #include "http_gateway.h"
 
 #include "../../../commons/utils/error/error.h"
+#include "../hall/gateway_sse_pump.h"
 #include "../utils/gateway_protocol_handler.h"
 #include "../utils/gateway_rate_limiter.h"
 #include "../utils/gateway_rpc_handler.h"
@@ -91,9 +92,11 @@ static void http_req_complete_cb(
  *   c) 编译期与运行时版本对照日志，错位即显性可见。
  */
 #if MHD_VERSION >= 0x00096300
-#define GATEWAY_MHD_FLAGS (MHD_USE_AUTO_INTERNAL_THREAD | MHD_USE_TURBO)
+#define GATEWAY_MHD_FLAGS \
+    (MHD_USE_AUTO_INTERNAL_THREAD | MHD_USE_TURBO | MHD_ALLOW_SUSPEND_RESUME)
 #else
-#define GATEWAY_MHD_FLAGS (MHD_USE_SELECT_INTERNALLY | MHD_USE_TURBO)
+#define GATEWAY_MHD_FLAGS \
+    (MHD_USE_SELECT_INTERNALLY | MHD_USE_TURBO | MHD_USE_SUSPEND_RESUME)
 #endif
 
 /* 探测目标 sockaddr 的族内精确长度。BSD/Darwin 的 connect 校验 addrlen
@@ -300,11 +303,13 @@ static airy_err_t http_gateway_start(void *gateway_impl)
     unsigned int conn_limit = gateway->connection_limit > 0 ? gateway->connection_limit : 1000;
     unsigned int conn_timeout = gateway->connection_timeout > 0 ? gateway->connection_timeout : 300;
     unsigned int pool_size;
+    unsigned int sse_max = 128;
     struct sockaddr *bind_addr = NULL;
     airy_err_t rc;
 
     gw_env_uint("GATEWAY_HTTP_CONN_LIMIT", &conn_limit);
     gw_env_uint("GATEWAY_HTTP_TIMEOUT", &conn_timeout);
+    gw_env_uint("GATEWAY_SSE_MAX", &sse_max);
     pool_size = gw_pool_size();
 
     /* 版本对照取证：MHD_USE_* 宏值跨版本重排（见 GATEWAY_MHD_FLAGS
@@ -316,6 +321,12 @@ static airy_err_t http_gateway_start(void *gateway_impl)
     rc = gw_bind_addr(gateway, &bind_addr);
     if (rc != AIRY_SUCCESS)
         return rc;
+
+    gateway->sse_pump = gw_sse_new(sse_max, GW_SSE_KA_MS);
+    if (!gateway->sse_pump) {
+        AIRY_LOG_ERROR("http_gateway_start: SSE pump init failed (max=%u)", sse_max);
+        return AIRY_EBUSY;
+    }
 
     gateway->daemon =
         MHD_start_daemon(GATEWAY_MHD_FLAGS, gateway->port, NULL, NULL,
@@ -332,6 +343,9 @@ static airy_err_t http_gateway_start(void *gateway_impl)
         AIRY_LOG_ERROR("http_gateway_start: MHD_start_daemon failed (flags=0x%x, host=%s, port=%u)",
                        (unsigned)GATEWAY_MHD_FLAGS, gateway->host ? gateway->host : "0.0.0.0",
                        (unsigned)gateway->port);
+        gw_sse_halt(gateway->sse_pump);
+        gw_sse_free(gateway->sse_pump);
+        gateway->sse_pump = NULL;
         return AIRY_EBUSY;
     }
 
@@ -344,13 +358,18 @@ static airy_err_t http_gateway_start(void *gateway_impl)
                        (void *)gateway->daemon, (unsigned)MHD_VERSION, MHD_get_version());
         MHD_stop_daemon(gateway->daemon);
         gateway->daemon = NULL;
+        gw_sse_halt(gateway->sse_pump);
+        gw_sse_free(gateway->sse_pump);
+        gateway->sse_pump = NULL;
         return AIRY_EBUSY;
     }
 
     atomic_store(&gateway->running, true);
 
-    AIRY_LOG_INFO("http_gateway_start: HTTP gateway listening on %s:%u (probe ok)",
-                  gateway->host ? gateway->host : "127.0.0.1", (unsigned)gateway->port);
+    AIRY_LOG_INFO("http_gateway_start: HTTP gateway listening on %s:%u "
+                  "(probe ok, pool=%u, sse_max=%u, conn_limit=%u)",
+                  gateway->host ? gateway->host : "127.0.0.1", (unsigned)gateway->port,
+                  pool_size, sse_max, conn_limit);
 
     return AIRY_SUCCESS;
 }
@@ -360,9 +379,15 @@ static void http_gateway_stop(void *gateway_impl)
 
     atomic_store(&gateway->running, false);
 
+    if (gateway->sse_pump)
+        gw_sse_halt(gateway->sse_pump);
     if (gateway->daemon) {
         MHD_stop_daemon(gateway->daemon);
         gateway->daemon = NULL;
+    }
+    if (gateway->sse_pump) {
+        gw_sse_free(gateway->sse_pump);
+        gateway->sse_pump = NULL;
     }
 }
 static void http_gateway_destroy(void *gateway_impl)

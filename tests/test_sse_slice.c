@@ -3,12 +3,13 @@
 
 /**
  * @file test_sse_slice.c
- * @brief SSE 单事件超过读缓冲的分片交付回归（0.1.21 §45.23 P1-11）。
+ * @brief SSE 事件泵分片交付与心跳回归（0.1.21 §§45.23、45.148 B8-05）。
  *
  * 修复前：单帧大于 MHD 的 max 时直接返回流结束，事件被静默丢弃。
- * 本用例用 socketpair 灌入一条 5KB 事件，固定 256 字节读取，断言
- * 跨多次调用完整交付且逐字节等于 "data: <line>\n\n"；随后断言空闲
- * 到心跳点交付 ": keepalive\n\n" 注释帧且同样支持分片。
+ * 本用例经真实事件泵 + 非阻塞 fill 从 socketpair 读取一条 5KB 事件，
+ * 固定 256 字节调用 gw_sse_read，断言输出队列跨多次调用完整交付且逐字节
+ * 等于 "data: <line>\n\n"，并在 EOF 后返回流结束；随后以短心跳周期断言
+ * 空闲会话仍由泵交付 ": keepalive\n\n" 注释帧且支持分片。
  */
 
 #ifndef _WIN32
@@ -30,6 +31,13 @@
         }                                                                      \
     } while (0)
 
+static int idle_fill(void *ctx, gw_sse_sess_t *sess)
+{
+    (void)ctx;
+    (void)sess;
+    return 0;
+}
+
 int main(void)
 {
     int sv[2];
@@ -43,17 +51,26 @@ int main(void)
     CHECK(write(sv[1], "\n", 1) == 1);
     CHECK(shutdown(sv[1], SHUT_WR) == 0);
 
-    rs_sse_ctx_t rs;
-    memset(&rs, 0, sizeof(rs));
-    rs.fd = sv[0];
+    gw_sse_pump_t *pump = gw_sse_new(4, GW_SSE_KA_MS);
+    CHECK(pump != NULL);
+    rs_sse_ctx_t *rs = (rs_sse_ctx_t *)AIRY_CALLOC(1, sizeof(*rs));
+    CHECK(rs != NULL);
+    rs->fd = sv[0];
+    gw_sse_sess_t *sess = NULL;
+    CHECK(gw_sse_add(pump, NULL, rs->fd, 0, rs_fill_cb, rs_free_cb, rs, &sess) == 0);
 
     char out[LINE_LEN + 64];
     size_t total = 0;
     int calls = 0;
     for (;;) {
-        ssize_t n = rs_content_reader(&rs, 0, out + total, 256);
+        ssize_t n = gw_sse_read(sess, 0, out + total, 256);
         if (n == MHD_CONTENT_READER_END_OF_STREAM)
             break;
+        if (n == 0) {
+            airy_sleep_ms(5);
+            CHECK(++calls < 1000);
+            continue;
+        }
         CHECK(n > 0 && (size_t)n <= 256);
         total += (size_t)n;
         CHECK(++calls < 1000);
@@ -65,35 +82,34 @@ int main(void)
     CHECK(memcmp(out, "data: ", 6) == 0);
     CHECK(memcmp(out + 6, line, sizeof(line)) == 0);
     CHECK(out[total - 2] == '\n' && out[total - 1] == '\n');
-
-    AIRY_FREE(rs.buf);
-    /* 读到 EOF 时 reader 已关闭 rs.fd 并置 -1，此处只兜底未关闭的情况。 */
-    if (rs.fd >= 0)
-        close(rs.fd);
+    gw_sse_drop(sess);
+    gw_sse_free(pump);
     close(sv[1]);
 
-    /* 心跳：agent_d 长时间无字节时，到心跳截止点必须交付注释帧，
-     * 且超过 max 时同样走暂存分片，不得截断或返回 0 忙等。 */
-    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    rs_sse_ctx_t hb;
-    memset(&hb, 0, sizeof(hb));
-    hb.fd = sv[0];
-    hb.last_tx_ms = airy_time_ms() - RS_SSE_KEEPALIVE_MS - 1;
+    /* 心跳：无上游事件的空闲会话由泵在心跳截止点交付注释帧，
+     * 超过 max 时同样经输出队列分片，不得截断或返回 0 忙等。 */
+    gw_sse_pump_t *p2 = gw_sse_new(4, 30);
+    CHECK(p2 != NULL);
+    gw_sse_sess_t *s2 = NULL;
+    CHECK(gw_sse_add(p2, NULL, AIRY_INVALID_SOCKET, 1000000u, idle_fill, NULL, NULL,
+                     &s2) == 0);
     char hbout[64];
     size_t hbtotal = 0;
     const size_t hbwant = sizeof(": keepalive\n\n") - 1;
-    while (hbtotal < hbwant) {
-        ssize_t n = rs_content_reader(&hb, 0, hbout + hbtotal, 8);
-        CHECK(n > 0 && (size_t)n <= 8);
+    for (int i = 0; hbtotal < hbwant && i < 200; i++) {
+        ssize_t n = gw_sse_read(s2, 0, hbout + hbtotal, 8);
+        CHECK(n >= 0 && (size_t)n <= 8);
+        if (n == 0) {
+            airy_sleep_ms(5);
+            continue;
+        }
         hbtotal += (size_t)n;
     }
     CHECK(hbtotal == hbwant);
     CHECK(memcmp(hbout, ": keepalive\n\n", hbtotal) == 0);
-    AIRY_FREE(hb.pend);
-    AIRY_FREE(hb.buf);
-    close(hb.fd);
-    close(sv[1]);
-    printf("sse large event slicing + keepalive: PASSED\n");
+    gw_sse_drop(s2);
+    gw_sse_free(p2);
+    printf("sse pump slicing + keepalive: PASSED\n");
     return 0;
 }
 

@@ -35,6 +35,7 @@ set(GATEWAY_COMMON_SOURCES
     ${GATEWAY_SRC_BASE}/src/gateway/auth/gateway_auth.c
     # 大厅读侧：磁盘事件流扫描/游标/SSE 推送
     ${GATEWAY_SRC_BASE}/src/gateway/hall/gateway_hall_store.c
+    ${GATEWAY_SRC_BASE}/src/gateway/hall/gateway_sse_pump.c
     ${GATEWAY_SRC_BASE}/src/gateway/hall/gateway_sse_hall_watch.c
     ${GATEWAY_SRC_BASE}/src/gateway/hall/gateway_sse_run_stream.c
     # HTTP/1.1 家族（含 HTTP/2 共用基类生命周期 SSoT，无条件编译）

@@ -44,6 +44,7 @@ extern "C" {
 
 struct MHD_Connection;
 struct MHD_Response;
+struct gw_sse_pump;
 
 /**
   * @brief CORS configuration structure
@@ -131,6 +132,8 @@ typedef struct http_gateway {
     cors_config_t cors;
     gateway_rate_limiter_t *rate_limiter;
     gateway_protocol_handler_t protocol_handler;
+    /* 独立 SSE 事件泵：长连接挂起释放 MHD 工作线程，不占用请求线程池。 */
+    struct gw_sse_pump *sse_pump;
     /* 宿主探针：/health 取真实健康判据，/metrics 取时延与并发快照。 */
     int (*health_probe)(void *data, char *detail, size_t cap);
     int (*stats_probe)(void *data, gateway_stats_snapshot_t *out);

@@ -356,9 +356,9 @@ if(BUILD_TESTS AND NOT WIN32)
     target_link_libraries(test_ws_wall_clock gateway)
     add_test(NAME gateway_ws_wall_clock COMMAND test_ws_wall_clock)
 
-    # P1-11：单事件大于读缓冲时必须分片交付而非丢弃。
-    # 白盒包含 SSE 帧翻译实现文件（rs_content_reader 为 static），
-    # 故需自行补齐该 TU 的裸名 include 面（与 gateway PRIVATE 面同源）。
+    # P1-11 / B8-05：单事件大于读缓冲时必须分片交付而非丢弃；
+    # 白盒包含 SSE 帧翻译实现文件（rs_fill_cb 为 static），经真实事件泵
+    # 验证队列分片与心跳，故需自行补齐该 TU 的裸名 include 面。
     add_executable(test_sse_slice tests/test_sse_slice.c)
     target_compile_definitions(test_sse_slice PRIVATE AIRY_COMPLIANCE_IMPL)
     target_include_directories(test_sse_slice PRIVATE
@@ -387,6 +387,14 @@ if(BUILD_TESTS AND NOT WIN32)
         target_link_libraries(test_sse_slice PRIVATE microhttpd)
     endif()
     add_test(NAME gateway_sse_large_event COMMAND test_sse_slice)
+
+    # B8-05：8 路并发长时 SSE 占满线程池场景下 /health 探针须 <200ms。
+    add_executable(test_http_sse_pool tests/test_http_sse_pool.c)
+    target_compile_definitions(test_http_sse_pool PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_http_sse_pool PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/gateway/http1)
+    target_link_libraries(test_http_sse_pool gateway Threads::Threads)
+    add_test(NAME http_sse_pool_test COMMAND test_http_sse_pool)
 
     # E2E：南向 A-IPC 统一客户端面往返（gw_aipc_call 分片聚合 /
     # gw_aipc_stream 连接下发 / gw_aipc_subscribe 握手 / 不可达快速失败）。

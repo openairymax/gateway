@@ -1,63 +1,64 @@
 // SPDX-FileCopyrightText: 2025-2026 SPHARX Ltd.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
 
-/*
+/**
  * @file gateway_sse_hall_watch.c
- * @brief Hall event SSE push subscription (GET /api/v1/hall/watch).
+ * @brief 大厅事件 SSE 推送订阅（GET /api/v1/hall/watch）。
  *
- * Extracted from http_gateway_sse.c — long-lived SSE subscription over the
- * hall event flow: every newly recorded hall event from any writer process
- * is pushed in global (ts_utc, seq) order. Real-time push counterpart of
- * hall.stream (which is poll-based pull).
+ * 长连接订阅由独立 SSE 事件泵驱动：fill 回调按节拍非阻塞扫描大厅账本
+ * 事件流并把新事件入队，MHD 内容回调只从队列出队；无事件时连接挂起，
+ * 不占用网关工作线程。
  */
 
 #include "http_gateway_sse_internal.h"
 #include "gateway_hall_store.h"
+#include "gateway_sse_pump.h"
+
+#define HW_PERIOD_MS 200u
 
 typedef struct {
     gw_hall_watch_t watch;
-    int done;
 } gw_hall_watch_ctx_t;
 
-static ssize_t gw_hall_watch_reader(void *cls, uint64_t pos, char *buf, size_t max)
+static int hw_push_evt(gw_sse_sess_t *sess, const char *evt)
 {
-    (void)pos;
-    gw_hall_watch_ctx_t *w = (gw_hall_watch_ctx_t *)cls;
-    if (!w || w->done)
-        return MHD_CONTENT_READER_END_OF_STREAM;
-    if (max < 8)
-        return MHD_CONTENT_READER_END_OF_STREAM;
-
-    char evt[8192];
-    int r = gw_hall_watch_next(&w->watch, evt, sizeof(evt));
-    if (r < 0) {
-        w->done = 1;
-        return MHD_CONTENT_READER_END_OF_STREAM;
-    }
-    if (r > 0) {
-        size_t el = strlen(evt);
-        if (el + 8 > max) {
-            el = max - 8;
-            evt[el] = '\0';
-        }
-        size_t n = 0;
-        AIRY_MEMCPY(buf + n, "data: ", 6);
-        n += 6;
-        AIRY_MEMCPY(buf + n, evt, el);
-        n += el;
-        buf[n++] = '\n';
-        buf[n++] = '\n';
-        return (ssize_t)n;
-    }
-
-    airy_sleep_ms(200);
-    AIRY_MEMCPY(buf, ": keep-alive\n\n", 15);
-    return 15;
+    size_t el = strlen(evt);
+    char *frame = (char *)AIRY_MALLOC(el + 9);
+    if (!frame)
+        return -1;
+    AIRY_MEMCPY(frame, "data: ", 6);
+    AIRY_MEMCPY(frame + 6, evt, el);
+    frame[6 + el] = '\n';
+    frame[6 + el + 1] = '\n';
+    frame[6 + el + 2] = '\0';
+    int rc = gw_sse_push(sess, frame, el + 8);
+    AIRY_FREE(frame);
+    return rc;
 }
 
-static void gw_hall_watch_free(void *cls)
+static int hw_fill_cb(void *ctx, gw_sse_sess_t *sess)
 {
-    gw_hall_watch_ctx_t *w = (gw_hall_watch_ctx_t *)cls;
+    gw_hall_watch_ctx_t *w = (gw_hall_watch_ctx_t *)ctx;
+    char evt[8192];
+    int pushed = 0;
+    for (int i = 0; i < 16; i++) {
+        int r = gw_hall_watch_next(&w->watch, evt, sizeof(evt));
+        if (r < 0)
+            return -1;
+        if (r == 0)
+            break;
+        if (hw_push_evt(sess, evt) != 0)
+            return -1;
+        pushed = 1;
+    }
+    return pushed ? 1 : 0;
+}
+
+static void hw_free_cb(void *ctx)
+{
+    gw_hall_watch_ctx_t *w = (gw_hall_watch_ctx_t *)ctx;
+    if (!w)
+        return;
     gw_hall_wfree(&w->watch);
     AIRY_FREE(w);
 }
@@ -71,11 +72,18 @@ int handle_hall_watch_sse(http_gateway_t *gateway, struct MHD_Connection *connec
         return gw_sse_send_json_error(gateway, connection, 500, "Out of memory");
     gw_hall_watch_init(&w->watch);
 
+    gw_sse_sess_t *sess = NULL;
+    if (!gateway->sse_pump ||
+        gw_sse_add(gateway->sse_pump, connection, AIRY_INVALID_SOCKET, HW_PERIOD_MS,
+                   hw_fill_cb, hw_free_cb, w, &sess) != 0) {
+        hw_free_cb(w);
+        return gw_sse_send_unavail(gateway, connection, 800);
+    }
     struct MHD_Response *response =
-        MHD_create_response_from_callback(MHD_SIZE_UNKNOWN, GW_SSE_BLOCK_SIZE,
-                                          gw_hall_watch_reader, w, gw_hall_watch_free);
+        MHD_create_response_from_callback(MHD_SIZE_UNKNOWN, GW_SSE_BLOCK_SIZE, gw_sse_read, sess,
+                                          gw_sse_drop);
     if (!response) {
-        AIRY_FREE(w);
+        gw_sse_drop(sess);
         return gw_sse_send_json_error(gateway, connection, 500, "Failed to create stream response");
     }
     MHD_add_response_header(response, "Content-Type", "text/event-stream");
