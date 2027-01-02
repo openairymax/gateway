@@ -59,6 +59,7 @@ typedef struct {
     size_t len;
     size_t cap;
     int eof;
+    int last_seq;
 } rs_sse_ctx_t;
 
 /* 解析 agent.sock 路径（env 覆盖 -> $AIRY_RUNTIME_DIR/agent.sock） */
@@ -155,6 +156,16 @@ static char *rs_take_line(rs_sse_ctx_t *rs)
             rs->buf[rs->len] = '\0';
             continue;
         }
+        char saved = *nl;
+        *nl = '\0';
+        cJSON *jf = cJSON_Parse(rs->buf);
+        if (jf) {
+            cJSON *sq = cJSON_GetObjectItem(jf, "seq");
+            if (cJSON_IsNumber(sq))
+                rs->last_seq = sq->valueint;
+            cJSON_Delete(jf);
+        }
+        *nl = saved;
         char *frame = (char *)AIRY_MALLOC(line_len + 9);
         if (!frame)
             return NULL;
@@ -234,7 +245,7 @@ static int rs_recv_step(rs_sse_ctx_t *rs)
     char tmp[4096];
     ssize_t n = airy_sock_recv(rs->fd, tmp, sizeof(tmp));
     if (n > 0)
-        return rs_append(rs, tmp, (size_t)n) ? 1 : -1;
+        return rs_append(rs, tmp, (size_t)n) ? 1 : -2;
     if (n == 0)
         return 0;
     return -1;
@@ -271,6 +282,16 @@ static int rs_fill_cb(void *ctx, gw_sse_sess_t *sess)
         if (ready == 0)
             return progress ? 1 : 0;
         int step = rs_recv_step(rs);
+        if (step == -2) {
+            char ef[128];
+            snprintf(ef, sizeof(ef),
+                     "data: {\"type\":\"error\",\"code\":\"GW_SSE_BUF_OVERFLOW\","
+                     "\"last_seq\":%d}\n\n",
+                     rs->last_seq);
+            (void)gw_sse_push(sess, ef, strlen(ef));
+            rs->eof = 1;
+            return -1;
+        }
         if (step == 0) {
             rs->eof = 1;
             if (rs->fd != AIRY_INVALID_SOCKET) {
