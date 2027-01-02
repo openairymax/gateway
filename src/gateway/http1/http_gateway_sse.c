@@ -19,6 +19,7 @@
  */
 
 #include "http_gateway_sse_internal.h"
+#include "gateway_sse_pump.h"
 
 /* ── JSON error response (shared with the live SSE endpoints) ──────── */
 
@@ -39,6 +40,29 @@ int gw_sse_send_json_error(http_gateway_t *gateway, struct MHD_Connection *conne
         MHD_destroy_response(response);
     }
     atomic_fetch_add(&gateway->requests_failed, 1);
+    return ret;
+}
+
+/* ── Queue a registered pump session as an SSE response ────────────── */
+
+int gw_sse_open(http_gateway_t *gateway, struct MHD_Connection *connection,
+                        struct gw_sse_sess *sess)
+{
+    struct MHD_Response *response = MHD_create_response_from_callback(
+        MHD_SIZE_UNKNOWN, GW_SSE_BLOCK_SIZE, gw_sse_read, sess, gw_sse_drop);
+    if (!response) {
+        gw_sse_drop(sess);
+        return gw_sse_send_json_error(gateway, connection, 500,
+                                      "Failed to create stream response");
+    }
+    MHD_add_response_header(response, "Content-Type", "text/event-stream");
+    MHD_add_response_header(response, "Cache-Control", "no-cache");
+    MHD_add_response_header(response, "Connection", "keep-alive");
+    MHD_add_response_header(response, "X-Content-Type-Options", "nosniff");
+    gateway_apply_cors_headers(gateway, connection, response);
+    atomic_fetch_add(&gateway->requests_total, 1);
+    int ret = MHD_queue_response(connection, 200, response);
+    MHD_destroy_response(response);
     return ret;
 }
 

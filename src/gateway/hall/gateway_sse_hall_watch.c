@@ -79,21 +79,5 @@ int handle_hall_watch_sse(http_gateway_t *gateway, struct MHD_Connection *connec
         hw_free_cb(w);
         return gw_sse_send_unavail(gateway, connection, 800);
     }
-    struct MHD_Response *response =
-        MHD_create_response_from_callback(MHD_SIZE_UNKNOWN, GW_SSE_BLOCK_SIZE, gw_sse_read, sess,
-                                          gw_sse_drop);
-    if (!response) {
-        gw_sse_drop(sess);
-        return gw_sse_send_json_error(gateway, connection, 500, "Failed to create stream response");
-    }
-    MHD_add_response_header(response, "Content-Type", "text/event-stream");
-    MHD_add_response_header(response, "Cache-Control", "no-cache");
-    MHD_add_response_header(response, "Connection", "keep-alive");
-    MHD_add_response_header(response, "X-Content-Type-Options", "nosniff");
-    gateway_apply_cors_headers(gateway, connection, response);
-
-    atomic_fetch_add(&gateway->requests_total, 1);
-    int ret = MHD_queue_response(connection, 200, response);
-    MHD_destroy_response(response);
-    return ret;
+    return gw_sse_open(gateway, connection, sess);
 }

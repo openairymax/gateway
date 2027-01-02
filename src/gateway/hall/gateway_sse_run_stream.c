@@ -361,20 +361,5 @@ int handle_run_stream_sse(http_gateway_t *gateway, struct MHD_Connection *connec
         rs_free_cb(rs);
         return gw_sse_send_unavail(gateway, connection, GW_SSE_RETRY_MS);
     }
-    struct MHD_Response *response =
-        MHD_create_response_from_callback(MHD_SIZE_UNKNOWN, 4096, gw_sse_read, sess,
-                                          gw_sse_drop);
-    if (!response) {
-        gw_sse_drop(sess);
-        return gw_sse_send_json_error(gateway, connection, 500, "Failed to create stream response");
-    }
-    MHD_add_response_header(response, "Content-Type", "text/event-stream");
-    MHD_add_response_header(response, "Cache-Control", "no-cache");
-    MHD_add_response_header(response, "Connection", "keep-alive");
-    MHD_add_response_header(response, "X-Content-Type-Options", "nosniff");
-    gateway_apply_cors_headers(gateway, connection, response);
-
-    int ret = MHD_queue_response(connection, 200, response);
-    MHD_destroy_response(response);
-    return ret;
+    return gw_sse_open(gateway, connection, sess);
 }

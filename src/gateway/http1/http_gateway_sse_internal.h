@@ -44,4 +44,15 @@ int gw_sse_send_json_error(http_gateway_t *gateway, struct MHD_Connection *conne
 int gw_sse_send_unavail(http_gateway_t *gateway, struct MHD_Connection *connection,
                         int retry_ms);
 
+struct gw_sse_sess;
+
+/*
+ * Turn a registered SSE pump session into a queued MHD streaming response:
+ * builds the callback response (reader + drop destructor), attaches SSE
+ * headers/CORS and accounts the request. Shared by the live SSE endpoints
+ * so the stream contract has a single implementation.
+ */
+int gw_sse_open(http_gateway_t *gateway, struct MHD_Connection *connection,
+                        struct gw_sse_sess *sess);
+
 #endif /* HTTP_GATEWAY_SSE_INTERNAL_H */
