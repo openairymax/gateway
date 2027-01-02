@@ -778,7 +778,8 @@
           "name": "sanitize"
         },
         {
-          "name": "execute_command"
+          "name": "execute_command",
+          "perm": "cap:cupolas.admin"
         },
         {
           "name": "add_rule",
