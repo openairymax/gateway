@@ -339,6 +339,11 @@ if(BUILD_TESTS AND NOT WIN32)
     target_link_libraries(test_http_rate_limit gateway)
     add_test(NAME http_rate_limit_test COMMAND test_http_rate_limit)
 
+    add_executable(test_obs_contract tests/test_obs_contract.c)
+    target_compile_definitions(test_obs_contract PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_link_libraries(test_obs_contract gateway)
+    add_test(NAME obs_contract_test COMMAND test_obs_contract)
+
     # 网关入口鉴权测试：
     # deny 行为测试先行（必红），随后 gateway_auth.c 落地转绿
     add_executable(test_gateway_auth tests/test_gateway_auth.c)
