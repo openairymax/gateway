@@ -341,6 +341,8 @@ if(BUILD_TESTS AND NOT WIN32)
 
     add_executable(test_obs_contract tests/test_obs_contract.c)
     target_compile_definitions(test_obs_contract PRIVATE AIRY_COMPLIANCE_IMPL)
+    target_include_directories(test_obs_contract PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/gateway/http1)
     target_link_libraries(test_obs_contract gateway)
     add_test(NAME obs_contract_test COMMAND test_obs_contract)
 
